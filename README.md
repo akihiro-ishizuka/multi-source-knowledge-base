@@ -1,0 +1,516 @@
+# Multi-Source Knowledge Base
+
+複数のソース（esa、Webページ、CATIAドキュメントなど）からドキュメントを収集し、Markdown形式でローカルに保存・管理するためのナレッジベースシステムです。ベクトル検索とAIチャット機能を備えています。
+
+## ディレクトリ構成
+
+```
+.
+├── docs/                  # ドキュメントファイル
+│   ├── README.md
+│   └── release-notes-2025-09-17.md
+├── download-article.js      # esa記事ダウンローダー
+├── download-category.js     # 単一カテゴリダウンロード用スクリプト
+├── download-batch.js        # 複数カテゴリ一括ダウンロード用スクリプト
+├── download-web.js          # Webページ再帰的ダウンローダー
+├── batch-config.js          # バッチ設定ファイル
+├── batch-ui-server.js       # バッチ管理UI用Webサーバー
+├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
+├── vector-search.js         # ベクトル検索エンジン
+├── local-docs-search.js     # ローカルドキュメント検索
+├── vector-db.json           # ベクトルDB（自動生成）
+├── public/                  # Web UI用の静的ファイル
+│   ├── index.html           # 統合管理画面（バッチ管理・フォルダ管理・AIチャット）
+│   └── chat.html            # Knowledge Base Chat UI（旧版、非推奨）
+├── package.json
+├── env.example.txt        # 環境変数のサンプル
+└── README.md
+```
+
+## セットアップ
+
+1. 依存関係のインストール:
+```bash
+npm install
+```
+
+2. 環境変数の設定:
+`env.example.txt`を`.env`にコピーし、実際の値を設定してください:
+
+```bash
+# Windows (PowerShell)
+Copy-Item env.example.txt .env
+
+# Linux/Mac
+cp env.example.txt .env
+```
+
+`.env`ファイルを編集して、以下を設定してください:
+
+```env
+ESA_TEAM_NAME=your-team-name
+ESA_ACCESS_TOKEN=your-access-token
+OPENAI_API_KEY=your-openai-key
+```
+
+- `ESA_TEAM_NAME`: esaのチーム名（URLのサブドメイン部分）
+  - 例: `https://your-team.esa.io` の場合、`your-team` を設定
+- `ESA_ACCESS_TOKEN`: esaのPersonal Access Token
+  - 取得方法: https://your-team.esa.io/user/applications
+- `OPENAI_API_KEY`: OpenAI APIキー（AI Chat機能を使用する場合に必須）
+  - 取得方法: https://platform.openai.com/api-keys
+
+## 使い方
+
+### 記事のダウンロード
+
+記事は**esaのカテゴリ階層と同じディレクトリ構造**で`docs/`に保存されます。
+
+#### 1. 記事番号を指定してダウンロード
+
+```bash
+npm run download:post 561
+# または
+node download-article.js --post 561
+```
+
+#### 2. カテゴリパスでダウンロード（推奨）
+
+特定のカテゴリ配下のすべての記事をダウンロードします。
+
+```bash
+# 方法1: npmスクリプト経由（文字エンコーディング問題を回避）
+npm run download:category "議事録/設計効率化/TS様・TMK様案件定例/"
+
+# 方法2: 直接実行（PowerShellでは文字化けする可能性あり）
+node download-article.js --category "議事録/設計効率化/TS様・TMK様案件定例/"
+```
+
+**カテゴリパスを直接指定する方法:**
+
+`download-category.js`ファイルを編集して、カテゴリパスを指定してから実行：
+
+```bash
+# download-category.jsのCATEGORY_PATHを編集後
+npm run download:ts-tmk
+```
+
+#### 3. 検索クエリでダウンロード
+
+```bash
+npm run download:search "MCP"
+# または
+node download-article.js --search "MCP"
+```
+
+#### 4. 最近の記事をダウンロード
+
+```bash
+node download-article.js --search ""
+```
+
+#### 5. Webページを再帰的にダウンロード
+
+Webページを再帰的にダウンロードしてMarkdown形式で保存します。
+
+```bash
+# 基本的な使用方法
+node download-web.js https://example.com/docs
+
+# オプション指定
+node download-web.js https://example.com/docs --output-dir docs --max-depth 3 --delay 1000
+```
+
+**オプション:**
+
+- `--output-dir, -o <dir>`: 出力ディレクトリ（デフォルト: `docs`）
+- `--max-depth, -d <num>`: 最大深度（デフォルト: `3`）
+- `--delay <ms>`: リクエスト間の待機時間（デフォルト: `1000`ミリ秒）
+
+**機能:**
+
+- 指定したURLから開始して、同じドメイン内のリンクを再帰的にダウンロード
+- HTMLをMarkdown形式に自動変換
+- フロントマター（メタデータ）を自動生成
+- 既存ファイルの上書き防止
+- 相対URLを絶対URLに自動変換
+
+#### 6. 複数カテゴリを一括ダウンロード（バッチ機能）
+
+複数のカテゴリを同時にダウンロードする場合は、バッチ機能を使用します。
+
+**手順:**
+
+1. `batch-config.js`ファイルを編集して、ダウンロードしたいカテゴリパスを配列で定義します：
+
+```javascript
+export const batchConfigs = {
+  'default': [
+    '議事録/設計効率化/三桜工業様定例',
+    '設計効率化/三桜工業様/蛇腹形状の自動設計'
+  ],
+  
+  // 必要に応じて、複数のバッチ設定を定義できます
+  'custom-batch-1': [
+    'カテゴリパス1',
+    'カテゴリパス2',
+    'カテゴリパス3'
+  ],
+};
+```
+
+2. バッチを実行します：
+
+```bash
+# デフォルトのバッチを実行
+npm run download:batch
+
+# または、特定のバッチ名を指定
+node download-batch.js default
+node download-batch.js custom-batch-1
+```
+
+バッチ実行時は、各カテゴリが順次ダウンロードされ、進捗状況と結果が表示されます。
+
+#### 7. 統合管理画面（推奨）
+
+バッチ管理、フォルダ管理、AIチャットを統合した管理画面が利用できます。
+
+**起動方法:**
+
+```bash
+npm run chat
+```
+
+ブラウザで `http://localhost:3001` にアクセスすると、統合管理画面が表示されます。
+
+**機能:**
+
+**📦 バッチ管理（左パネル）:**
+- 📋 バッチ設定の一覧表示
+- ➕ 新しいバッチ設定の追加
+- ✏️ 既存バッチ設定の編集
+- 🗑️ バッチ設定の削除
+- ▶️ バッチの実行（実行結果をリアルタイムで表示）
+
+**📁 フォルダ管理（中央パネル）:**
+- 📂 `docs/`ディレクトリ内のフォルダ一覧表示
+- 🔍 フォルダ単位でのインデックス化（ベクトルDB）
+- 🗑️ フォルダ単位でのベクトルDB削除
+- ✅ フォルダ選択（AIチャットの検索対象に設定）
+
+**🤖 AIチャット（右パネル）:**
+- 💬 自然言語での質問応答
+- 🔄 検索モード切り替え（ハイブリッド/ローカル/esa）
+- 📊 統計情報表示
+- 🔄 ストリーミング表示
+- 📝 Markdownレンダリング（コードハイライト、Mermaid図、PlantUML図対応）
+
+**使い方:**
+
+1. **バッチ管理**: 左パネルでバッチを追加・編集・実行
+2. **フォルダ選択**: 中央パネルで検索対象のフォルダを選択（複数選択可能）
+3. **AIチャット**: 右パネルで質問を入力して検索・回答を取得
+
+**注意:** 旧版のバッチ管理UI（`npm run ui`）も利用可能ですが、統合管理画面（`npm run chat`）の使用を推奨します。
+
+### 手動でのドキュメント管理
+
+`docs/`ディレクトリ内のMarkdownファイルを編集・追加することで、ドキュメントを管理できます。
+
+### Knowledge Base Chat（統合管理画面）
+
+ローカルのMarkdownファイルとesa APIから取得した最新記事に対して、AIチャットで自然言語検索ができるシステムです。統合管理画面として、バッチ管理・フォルダ管理・AIチャット機能を提供します。
+
+**起動方法:**
+
+```bash
+# 統合管理画面を起動（推奨）
+npm run chat
+
+# または、UIとチャットを同時に起動（開発用）
+npm run dev
+```
+
+ブラウザで `http://localhost:3001` にアクセスすると、統合管理画面が表示されます。
+
+**注意:** `npm run dev` を実行すると、バッチ管理UI（ポート3000）と統合管理画面（ポート3001）が同時に起動します。通常は `npm run chat` のみで十分です。
+
+**機能:**
+
+- 🔍 **ハイブリッド検索**: ベクトル検索（セマンティック検索）とキーワード検索を組み合わせた検索
+- 📁 **ローカル検索**: `docs/`ディレクトリ内のMarkdownファイルを検索
+- ☁️ **esa API検索**: esa APIから最新記事を検索
+- 💬 **AIチャット**: OpenAI APIを使用した自然言語での質問応答
+- 📊 **統計情報**: ドキュメント数、カテゴリ数、ベクトルDBの状態を表示
+- 🔄 **ストリーミング**: リアルタイムで回答をストリーミング表示
+
+**検索モード:**
+
+- **ハイブリッド** (hybrid): ローカル検索とesa API検索の両方を実行
+- **ローカル** (local): ローカルドキュメントのみ検索
+- **esa** (esa): esa API検索のみ実行
+
+**ベクトル検索:**
+
+- ベクトル検索を有効にすると、セマンティック検索（意味検索）が可能になります
+- ベクトル検索を無効にすると、キーワードマッチング検索のみが実行されます
+
+## Knowledge Base Chat 技術仕様
+
+### アーキテクチャ
+
+システムは以下の3つの主要コンポーネントで構成されます：
+
+1. **ベクトル検索エンジン** (`vector-search.js`) - セマンティック検索
+2. **ローカルドキュメント検索** (`local-docs-search.js`) - キーワード検索
+3. **チャットサーバー** (`chat-server.js`) - API統合と応答生成
+
+### 技術仕様
+
+#### 使用モデル
+
+- **チャットモデル**: `gpt-5-mini` (デフォルト、環境変数 `CHAT_MODEL` で変更可能)
+- **要約モデル**: `gpt-5-nano` (デフォルト、環境変数 `SUMMARY_MODEL` で変更可能)
+- **埋め込みモデル**: `text-embedding-3-small` (固定)
+
+#### ベクトル検索
+
+- **埋め込み生成**: OpenAI APIの `text-embedding-3-small` モデルを使用
+- **テキスト制限**: 8000文字まで（超過分は切り詰め）
+- **ベクトルDB**: `vector-db.json` に永続化
+- **類似度計算**: コサイン類似度を使用
+- **ハイブリッド検索**: ベクトル検索（70%）+ キーワード検索（30%）のスコアを組み合わせ
+
+#### 検索機能
+
+- **ローカル検索**: `docs/`ディレクトリ内の`.md`ファイルを再帰的にスキャン
+- **フロントマターパース**: YAMLフロントマターを自動解析
+- **スコアリング**: タイトル完全一致（+10点）+ キーワード出現回数
+- **検索結果数**: デフォルトで上位5件を取得
+
+#### APIエンドポイント
+
+| メソッド | パス | 説明 |
+|---------|------|------|
+| POST | `/api/chat` | チャット応答（ストリーミング対応） |
+| POST | `/api/vector/index` | ベクトルDBインデックス化 |
+| POST | `/api/vector/similar` | 類似ドキュメント検索 |
+| GET | `/api/vector/stats` | ベクトルDB統計 |
+| GET | `/api/docs/stats` | ドキュメント統計 |
+| GET | `/api/docs/:path(*)` | 特定ドキュメント取得 |
+| GET | `/api/health` | ヘルスチェック |
+| GET | `/api/folders` | フォルダ一覧取得 |
+| POST | `/api/folders/:folderName/index` | 指定フォルダをインデックス化 |
+| DELETE | `/api/folders/:folderName` | 指定フォルダを削除 |
+| GET | `/api/esa/latest` | esa最新記事取得 |
+| GET | `/api/esa/categories` | esaカテゴリ一覧取得 |
+| GET | `/api/esa/posts/:post_number` | esa記事詳細取得 |
+| GET | `/api/esa/posts/:post_number/comments` | esa記事コメント取得 |
+
+#### リクエスト形式 (`/api/chat`)
+
+```json
+{
+  "message": "質問文",
+  "conversationHistory": [{"role": "user", "content": "..."}, ...],
+  "searchMode": "hybrid" | "local" | "esa",
+  "useVectorSearch": true | false,
+  "stream": true | false,
+  "selectedFolders": ["folder1", "folder2"],
+  "includeFullBody": true | false,
+  "includeComments": true | false,
+  "includeLatest": true | false,
+  "category": "カテゴリパス"
+}
+```
+
+#### レスポンス形式
+
+```json
+{
+  "answer": "AI回答",
+  "sources": [{
+    "title": "...",
+    "type": "local" | "esa",
+    "path": "relative/path.md",
+    "category": "...",
+    "url": "https://...",
+    "score": 85,
+    "similarity": 0.85
+  }],
+  "searchMode": "hybrid",
+  "vectorSearch": true,
+  "model": "gpt-5-mini",
+  "stats": {"localResults": 3, "esaResults": 2},
+  "usage": {
+    "prompt_tokens": 1200,
+    "completion_tokens": 300,
+    "total_tokens": 1500,
+    "reasoning_tokens": 0
+  }
+}
+```
+
+### 環境変数
+
+`.env`ファイルに以下の環境変数を設定してください：
+
+```env
+# esa API設定
+ESA_TEAM_NAME=your-team-name
+ESA_ACCESS_TOKEN=your-access-token
+
+# OpenAI API設定（必須）
+OPENAI_API_KEY=your-openai-key
+
+# モデル設定（オプション）
+CHAT_MODEL=gpt-5-mini        # チャット用モデル（デフォルト: gpt-5-mini）
+SUMMARY_MODEL=gpt-5-nano     # 要約用モデル（デフォルト: gpt-5-nano）
+
+# GPT-5系のパラメータ設定（オプション）
+REASONING_EFFORT=minimal      # 推論の深度: minimal/low/medium/high（デフォルト: minimal）
+VERBOSITY=medium             # 説明の詳細度: low/medium/high（デフォルト: 未設定）
+MAX_COMPLETION_TOKENS=4000   # 最大完了トークン数（デフォルト: 4000）
+
+# サーバー設定（オプション）
+CHAT_PORT=3001               # チャットサーバーのポート（デフォルト: 3001）
+```
+
+### 制約事項
+
+#### GPT-5系モデルの制約
+
+- **temperature**: `1` のみサポート（それ以外の値はエラー）
+- **top_p, presence_penalty, frequency_penalty**: 非対応
+- **max_tokens**: 非推奨 → `max_completion_tokens` を使用
+- **reasoning_effort**: 新パラメータ（オプション、デフォルト: `minimal`）
+- **verbosity**: 新パラメータ（オプション）
+
+#### トークン制限
+
+- **推論トークン**: GPT-5系では推論トークンが消費される場合があります
+- **finish_reason**: `length` または `incomplete` の場合、トークン制限に達した可能性があります
+- **対策**: 
+  - より短い質問にする
+  - 検索結果を絞り込む（より具体的なキーワードを使用）
+  - `MAX_COMPLETION_TOKENS` を増やす
+  - `REASONING_EFFORT=minimal` を設定（推論トークンの消費を抑える）
+
+#### APIレート制限
+
+- **OpenAI API**: 埋め込み生成時、10件ごとに1秒待機（レート制限対策）
+- **esa API**: esa APIのレート制限に注意（大量検索時）
+
+#### 会話履歴
+
+- **保持数**: 直近10往復（20件）まで保持
+- **コンテキスト構築**: 検索結果の上位3-5件のみを使用
+
+#### ベクトルDB
+
+- **インデックス化**: 初回実行時または `forceReindex=true` で全ドキュメントをインデックス化
+- **増分更新**: 既存のベクトルDBがある場合、新規ファイルのみインデックス化
+- **フォルダ単位インデックス化**: 特定フォルダのみをインデックス化可能
+- **永続化**: `vector-db.json` に保存（JSON形式）
+
+#### 検索制限
+
+- **テキスト長**: 埋め込み生成時、8000文字を超える場合は切り詰め
+- **検索結果数**: デフォルトで上位5件を取得（`topK` パラメータで変更可能）
+- **コンテキストサイズ**: 検索結果の本文は最初の500文字のみ使用（esa記事は最大5000文字）
+
+### ベクトルDBのインデックス化
+
+初回使用時またはドキュメントを追加した後、ベクトルDBをインデックス化する必要があります：
+
+```bash
+# 全ドキュメントをインデックス化（強制再インデックス）
+npm run index
+
+# または、Node.jsで直接実行
+node -e "import('./vector-search.js').then(m => m.indexAllDocuments(true))"
+```
+
+Web UIからもインデックス化が可能です（フォルダ単位でのインデックス化も対応）。
+
+## 機能
+
+### 記事ダウンロード機能
+
+- ✅ esa APIから記事を取得
+- ✅ Markdown形式で保存
+- ✅ フロントマター（メタデータ）を自動生成
+- ✅ 記事番号指定でのダウンロード
+- ✅ カテゴリパス指定での一括ダウンロード
+- ✅ 検索クエリでの一括ダウンロード
+- ✅ **Webページの再帰的ダウンロード**（HTML→Markdown変換）
+- ✅ **複数カテゴリの一括ダウンロード（バッチ機能）**
+- ✅ **統合管理画面によるバッチ設定の管理（追加・編集・実行）**
+- ✅ esaのカテゴリ階層と同じディレクトリ構造で保存
+- ✅ 既存ファイルの上書き防止（オプション）
+- ✅ ダウンロード進捗の表示
+
+### Knowledge Base Chat機能
+
+- ✅ **統合管理画面**: バッチ管理・フォルダ管理・AIチャットを統合したUI
+- ✅ **ハイブリッド検索**: ベクトル検索（セマンティック検索）+ キーワード検索
+- ✅ **ローカルドキュメント検索**: `docs/`ディレクトリ内のMarkdownファイルを検索
+- ✅ **esa API検索**: esa APIから最新記事を検索
+- ✅ **AIチャット**: OpenAI APIを使用した自然言語での質問応答
+- ✅ **ストリーミング**: リアルタイムで回答をストリーミング表示
+- ✅ **ベクトルDB**: 埋め込みベクトルを永続化して高速検索
+- ✅ **フォルダ管理**: フォルダ単位でのインデックス化・削除・選択
+- ✅ **統計情報**: ドキュメント数、カテゴリ数、ベクトルDBの状態を表示
+- ✅ **Markdownレンダリング**: コードハイライト、Mermaid図、PlantUML図対応
+
+## 注意事項
+
+### 記事ダウンロード
+
+- 大量の記事をダウンロードする場合、esa APIのレート制限に注意してください
+- `docs/`ディレクトリには、esaのカテゴリ階層と同じ構造で記事が保存されます
+- 既存のMarkdownファイルを手動で編集・追加することも可能です
+
+### Knowledge Base Chat
+
+- **初回使用時**: ベクトルDBのインデックス化が必要です（`npm run index` を実行）
+- **OpenAI APIキー**: AI Chat機能を使用するには、`.env`ファイルに`OPENAI_API_KEY`を設定する必要があります
+- **トークン消費**: OpenAI APIの使用により、トークンが消費されます。大量の検索や長い会話はコストがかかる可能性があります
+- **ベクトルDB更新**: ドキュメントを追加・更新した後は、ベクトルDBを再インデックス化することを推奨します
+- **GPT-5系モデル**: GPT-5系モデルを使用する場合、`temperature=1`のみサポート、`max_completion_tokens`を使用するなどの制約があります
+- **推論トークン**: GPT-5系では推論トークンが消費される場合があり、回答が途中で切れる可能性があります
+
+## トラブルシューティング
+
+### 文字化けが発生する場合
+
+PowerShellで直接実行する場合、文字エンコーディングの問題で文字化けが発生する可能性があります。`npm run`コマンドを使用することで、この問題を回避できます。
+
+### 環境変数が読み込まれない場合
+
+`.env`ファイルがプロジェクトルートに存在することを確認してください。また、ファイル名が`.env`（先頭にドット）であることを確認してください。
+
+### バッチ実行が途中で止まる場合
+
+esa APIのレート制限に達している可能性があります。しばらく待ってから再実行してください。
+
+### Knowledge Base Chatが起動しない場合
+
+- `.env`ファイルに`OPENAI_API_KEY`が設定されているか確認してください
+- ポート3001が既に使用されている場合は、環境変数`CHAT_PORT`で別のポートを指定してください
+- ベクトルDBが存在しない場合は、`npm run index`でインデックス化を実行してください
+
+### ベクトル検索の結果が不正確な場合
+
+- ベクトルDBを再インデックス化してください（`npm run index`）
+- 検索クエリをより具体的にしてください
+- キーワード検索（`useVectorSearch=false`）を試してください
+
+### 回答が途中で切れる場合
+
+- トークン制限に達している可能性があります
+- 環境変数`MAX_COMPLETION_TOKENS`を増やしてください（デフォルト: 4000）
+- 環境変数`REASONING_EFFORT=minimal`を設定して推論トークンの消費を抑えてください
+- より短い質問にするか、検索結果を絞り込んでください
+

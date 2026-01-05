@@ -1,0 +1,38 @@
+{
+  "name": "multi-source-knowledge-base",
+  "version": "1.0.0",
+  "description": "複数ソース対応のナレッジベース管理システム（esa、Webページ、CATIAドキュメントなど）",
+  "type": "module",
+  "main": "download-article.js",
+  "scripts": {
+    "download": "node download-article.js",
+    "download:post": "node download-article.js --post",
+    "download:category": "node download-article.js --category",
+    "download:search": "node download-article.js --search",
+    "download:ts-tmk": "node download-category.js",
+    "download:batch": "node download-batch.js",
+    "download:web": "node download-web.js",
+    "ui": "node batch-ui-server.js",
+    "chat": "node chat-server.js",
+    "index": "node -e \"import('./vector-search.js').then(m => m.indexAllDocuments(true))\"",
+    "dev": "concurrently \"npm run ui\" \"npm run chat\""
+  },
+  "keywords": [
+    "esa",
+    "api",
+    "markdown"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "axios": "^1.6.0",
+    "better-sqlite3": "^11.10.0",
+    "cheerio": "^1.0.0-rc.12",
+    "concurrently": "^8.2.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.18.2",
+    "node-fetch": "^3.3.2",
+    "openai": "^4.68.0",
+    "turndown": "^7.1.3"
+  }
+}

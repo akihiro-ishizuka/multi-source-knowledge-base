@@ -1,0 +1,16 @@
+# VBAファイルの改行を統一（Git差分を安定させる）
+*.bas text eol=lf
+*.cls text eol=lf
+*.frm text eol=lf
+
+# その他のテキストファイル
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.js text eol=lf
+*.py text eol=lf
+
+# バイナリファイル
+*.frx binary
+*.xlsm binary
+

@@ -1,0 +1,22 @@
+# 依存関係
+node_modules/
+
+# 環境変数
+.env
+
+# ログ
+*.log
+
+# OS固有
+.DS_Store
+Thumbs.db
+
+# バイナリファイル（docs/内）
+*.pyc
+*.exe
+*.dll
+*.toc
+*.spec
+*.meta
+*.obj
+*.pdb

@@ -1,0 +1,2427 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Multi-Source Knowledge Base - 統合管理画面</title>
+  
+  <!-- Markdown and syntax highlighting libraries -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  
+  <!-- Mermaid diagram library -->
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10.6.1/dist/mermaid.min.js"></script>
+  
+  <!-- PlantUML encoder for PlantUML diagrams -->
+  <script src="https://cdn.jsdelivr.net/npm/plantuml-encoder@1.4.0/dist/plantuml-encoder.min.js"></script>
+  
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      padding: 10px;
+      color: #333;
+    }
+
+    .header {
+      background: rgba(255, 255, 255, 0.95);
+      border-radius: 12px;
+      padding: 20px 30px;
+      margin-bottom: 10px;
+      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .header h1 {
+      color: #333;
+      margin-bottom: 5px;
+      font-size: 1.8rem;
+    }
+
+    .header p {
+      color: #666;
+      font-size: 0.9rem;
+    }
+
+    .main-layout {
+      display: grid;
+      grid-template-columns: 300px 350px 1fr;
+      gap: 10px;
+      height: calc(100vh - 120px);
+    }
+
+    @media (max-width: 1400px) {
+      .main-layout {
+        grid-template-columns: 250px 300px 1fr;
+      }
+    }
+
+    @media (max-width: 1200px) {
+      .main-layout {
+        grid-template-columns: 1fr;
+        height: auto;
+      }
+    }
+
+    .panel {
+      background: white;
+      border-radius: 12px;
+      padding: 15px;
+      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .panel h2 {
+      color: #333;
+      margin-bottom: 15px;
+      font-size: 1.2em;
+      border-bottom: 2px solid #667eea;
+      padding-bottom: 8px;
+      flex-shrink: 0;
+    }
+
+    .panel-content {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .batch-list, .folder-list {
+      list-style: none;
+    }
+
+    .batch-item, .folder-item {
+      background: #f8f9fa;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 8px;
+      transition: all 0.3s;
+      cursor: pointer;
+    }
+
+    .batch-item:hover, .folder-item:hover {
+      background: #e9ecef;
+      transform: translateX(3px);
+    }
+
+    .folder-item.selected {
+      background: #667eea;
+      color: white;
+    }
+
+    .folder-item.selected .batch-name,
+    .folder-item.selected .batch-categories {
+      color: white;
+    }
+
+    .batch-info, .folder-info {
+      flex: 1;
+    }
+
+    .batch-name, .folder-name {
+      font-weight: bold;
+      color: #333;
+      margin-bottom: 4px;
+      font-size: 0.9em;
+    }
+
+    .batch-categories, .folder-meta {
+      color: #666;
+      font-size: 0.8em;
+    }
+
+    .batch-actions, .folder-actions {
+      display: flex;
+      gap: 5px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      padding: 6px 12px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.85em;
+      transition: all 0.3s;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      background: #667eea;
+      color: white;
+    }
+
+    .btn-primary:hover {
+      background: #5568d3;
+    }
+
+    .btn-success {
+      background: #28a745;
+      color: white;
+    }
+
+    .btn-success:hover {
+      background: #218838;
+    }
+
+    .btn-danger {
+      background: #dc3545;
+      color: white;
+    }
+
+    .btn-danger:hover {
+      background: #c82333;
+    }
+
+    .btn-secondary {
+      background: #6c757d;
+      color: white;
+    }
+
+    .btn-secondary:hover {
+      background: #5a6268;
+    }
+
+    .btn-edit {
+      background: #ffc107;
+      color: #333;
+    }
+
+    .btn-edit:hover {
+      background: #e0a800;
+    }
+
+    .btn-small {
+      padding: 4px 8px;
+      font-size: 0.75em;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 30px 20px;
+      color: #999;
+      font-size: 0.9em;
+    }
+
+    .empty-state-icon {
+      font-size: 2.5em;
+      margin-bottom: 10px;
+    }
+
+    /* チャットパネル */
+    .chat-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      flex-shrink: 0;
+    }
+
+    .mode-buttons {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .mode-btn {
+      padding: 4px 10px;
+      border: 2px solid #667eea;
+      background: white;
+      color: #667eea;
+      border-radius: 15px;
+      cursor: pointer;
+      font-size: 0.8em;
+      transition: all 0.3s;
+    }
+
+    .mode-btn:hover {
+      background: #667eea;
+      color: white;
+    }
+
+    .mode-btn.active {
+      background: #667eea;
+      color: white;
+    }
+
+    .selected-folders-info {
+      background: #e7f3ff;
+      padding: 8px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      font-size: 0.85em;
+      flex-shrink: 0;
+    }
+
+    .selected-folders-info strong {
+      color: #667eea;
+    }
+
+    .warning-message {
+      background: #fff3cd;
+      border: 1px solid #ffc107;
+      border-left: 4px solid #ff9800;
+      padding: 12px 15px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      font-size: 0.9em;
+      color: #856404;
+      flex-shrink: 0;
+      animation: slideIn 0.3s ease-out;
+    }
+
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateX(-10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    .warning-message button {
+      background: none;
+      border: none;
+      font-size: 18px;
+      cursor: pointer;
+      padding: 0;
+      margin-left: auto;
+      color: #856404;
+      opacity: 0.7;
+      transition: opacity 0.2s;
+    }
+
+    .warning-message button:hover {
+      opacity: 1;
+    }
+
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      background: #f8f9fa;
+      border-radius: 8px;
+      margin-bottom: 10px;
+      min-height: 200px;
+    }
+
+    .message {
+      margin-bottom: 12px;
+      animation: fadeIn 0.3s;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .message.user {
+      text-align: right;
+    }
+
+    .message-content {
+      display: inline-block;
+      max-width: 80%;
+      padding: 10px 14px;
+      border-radius: 15px;
+      word-wrap: break-word;
+      font-size: 0.9em;
+    }
+
+    .message.user .message-content {
+      background: #667eea;
+      color: white;
+    }
+
+    .message.assistant .message-content {
+      background: white;
+      color: #333;
+      text-align: left;
+      border: 1px solid #e0e0e0;
+    }
+
+    .message.assistant {
+      position: relative;
+    }
+
+    .message-view-toggle {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      padding: 4px 8px;
+      background: #667eea;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.75em;
+      opacity: 0.7;
+      transition: opacity 0.3s;
+    }
+
+    .message.assistant:hover .message-view-toggle {
+      opacity: 1;
+    }
+
+    .message-view-toggle:hover {
+      background: #5568d3;
+    }
+
+    .clear-chat-btn {
+      padding: 6px 12px;
+      background: #dc3545;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.85em;
+      transition: background 0.3s;
+      margin-right: 5px;
+    }
+
+    .clear-chat-btn:hover {
+      background: #c82333;
+    }
+
+    .message-copy-btn {
+      position: absolute;
+      top: 5px;
+      right: 120px;
+      padding: 4px 8px;
+      background: #28a745;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.75em;
+      opacity: 0.7;
+      transition: opacity 0.3s;
+    }
+
+    .message.assistant:hover .message-copy-btn {
+      opacity: 1;
+    }
+
+    .message-copy-btn:hover {
+      background: #218838;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #333;
+      color: white;
+      padding: 12px 20px;
+      border-radius: 8px;
+      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+      z-index: 10000;
+      animation: slideIn 0.3s ease-out;
+      max-width: 300px;
+    }
+
+    .toast.success {
+      background: #28a745;
+    }
+
+    .toast.error {
+      background: #dc3545;
+    }
+
+    @keyframes slideIn {
+      from {
+        transform: translateX(100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+
+    @keyframes slideOut {
+      from {
+        transform: translateX(0);
+        opacity: 1;
+      }
+      to {
+        transform: translateX(100%);
+        opacity: 0;
+      }
+    }
+
+    .toast.hiding {
+      animation: slideOut 0.3s ease-out;
+    }
+
+    .message-content-preview {
+      display: block;
+    }
+
+    .message-content-raw {
+      display: none;
+      white-space: pre-wrap;
+      font-family: 'Courier New', monospace;
+      background: #f5f5f5;
+      padding: 10px;
+      border-radius: 4px;
+      font-size: 0.85em;
+      max-height: 500px;
+      overflow-y: auto;
+    }
+
+    .message-content-preview.hidden,
+    .message-content-raw.hidden {
+      display: none;
+    }
+
+    .message-content-preview:not(.hidden),
+    .message-content-raw:not(.hidden) {
+      display: block;
+    }
+
+    /* Markdown preview styles */
+    .message-content-preview h1,
+    .message-content-preview h2,
+    .message-content-preview h3,
+    .message-content-preview h4,
+    .message-content-preview h5,
+    .message-content-preview h6 {
+      margin-top: 1em;
+      margin-bottom: 0.5em;
+      font-weight: 600;
+      line-height: 1.25;
+    }
+
+    .message-content-preview h1 {
+      font-size: 1.5em;
+      border-bottom: 2px solid #e0e0e0;
+      padding-bottom: 0.3em;
+    }
+
+    .message-content-preview h2 {
+      font-size: 1.3em;
+      border-bottom: 1px solid #e0e0e0;
+      padding-bottom: 0.3em;
+    }
+
+    .message-content-preview h3 {
+      font-size: 1.1em;
+    }
+
+    .message-content-preview p {
+      margin-bottom: 1em;
+      line-height: 1.6;
+    }
+
+    .message-content-preview ul,
+    .message-content-preview ol {
+      margin-bottom: 1em;
+      padding-left: 2em;
+    }
+
+    .message-content-preview li {
+      margin-bottom: 0.5em;
+    }
+
+    .message-content-preview blockquote {
+      border-left: 4px solid #667eea;
+      padding-left: 1em;
+      margin: 1em 0;
+      color: #666;
+      font-style: italic;
+    }
+
+    .message-content-preview code {
+      background: #f5f5f5;
+      padding: 2px 6px;
+      border-radius: 3px;
+      font-family: 'Courier New', monospace;
+      font-size: 0.9em;
+    }
+
+    .message-content-preview pre {
+      background: #f5f5f5;
+      padding: 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      margin: 1em 0;
+    }
+
+    .message-content-preview pre code {
+      background: none;
+      padding: 0;
+    }
+
+    .message-content-preview table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 1em 0;
+    }
+
+    .message-content-preview table th,
+    .message-content-preview table td {
+      border: 1px solid #e0e0e0;
+      padding: 8px 12px;
+      text-align: left;
+    }
+
+    .message-content-preview table th {
+      background: #f8f9fa;
+      font-weight: 600;
+    }
+
+    .message-content-preview img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+      margin: 1em 0;
+    }
+
+    .message-content-preview a {
+      color: #667eea;
+      text-decoration: none;
+    }
+
+    .message-content-preview a:hover {
+      text-decoration: underline;
+    }
+
+    /* Mermaid diagram styles */
+    .message-content-preview .mermaid {
+      margin: 1em 0;
+      text-align: center;
+      background: white;
+      padding: 1em;
+      border-radius: 6px;
+    }
+
+    /* PlantUML diagram styles */
+    .message-content-preview .plantuml-diagram {
+      margin: 1em 0;
+      text-align: center;
+      background: white;
+      padding: 1em;
+      border-radius: 6px;
+    }
+
+    .message-content-preview .plantuml-diagram img {
+      max-width: 100%;
+      height: auto;
+    }
+
+    .sources {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #e0e0e0;
+      font-size: 0.8em;
+    }
+
+    .source-item {
+      margin: 4px 0;
+      padding: 4px 8px;
+      background: #f9f9f9;
+      border-radius: 4px;
+    }
+
+    .source-badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 8px;
+      font-size: 0.7em;
+      margin-right: 6px;
+    }
+
+    .source-badge.local {
+      background: #4caf50;
+      color: white;
+    }
+
+    .source-badge.esa {
+      background: #2196f3;
+      color: white;
+    }
+
+    .source-item a {
+      color: #667eea;
+      text-decoration: none;
+    }
+
+    .source-item a:hover {
+      text-decoration: underline;
+    }
+
+    .typing-indicator {
+      display: none;
+      padding: 10px;
+      color: #666;
+      font-style: italic;
+      font-size: 0.9em;
+    }
+
+    .typing-indicator.active {
+      display: block;
+    }
+
+    .typing-indicator::after {
+      content: '...';
+      animation: dots 1.5s steps(4, end) infinite;
+    }
+
+    @keyframes dots {
+      0%, 20% { content: '.'; }
+      40% { content: '..'; }
+      60%, 100% { content: '...'; }
+    }
+
+    .input-area {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .input-area input {
+      flex: 1;
+      padding: 10px 14px;
+      border: 2px solid #e0e0e0;
+      border-radius: 20px;
+      font-size: 0.9em;
+      outline: none;
+      transition: border-color 0.3s;
+    }
+
+    .input-area input:focus {
+      border-color: #667eea;
+    }
+
+    .input-area button {
+      padding: 10px 20px;
+      background: #667eea;
+      color: white;
+      border: none;
+      border-radius: 20px;
+      cursor: pointer;
+      font-size: 0.9em;
+      transition: all 0.3s;
+    }
+
+    .input-area button:hover {
+      background: #5568d3;
+    }
+
+    .input-area button:disabled {
+      background: #ccc;
+      cursor: not-allowed;
+    }
+
+    .welcome-screen {
+      text-align: center;
+      padding: 40px 20px;
+      color: #666;
+    }
+
+    .welcome-screen h3 {
+      font-size: 1.2em;
+      margin-bottom: 10px;
+    }
+
+    .welcome-screen p {
+      font-size: 0.9em;
+      margin-bottom: 15px;
+    }
+
+    .example-questions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .example-btn {
+      padding: 8px 12px;
+      background: #f8f9fa;
+      color: #667eea;
+      border: 2px solid #667eea;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85em;
+      transition: all 0.3s;
+      text-align: left;
+    }
+
+    .example-btn:hover {
+      background: #667eea;
+      color: white;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 0.7em;
+      margin-left: 6px;
+    }
+
+    .badge-indexed {
+      background: #28a745;
+      color: white;
+    }
+
+    .badge-not-indexed {
+      background: #ffc107;
+      color: #333;
+    }
+
+    .modal {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal.active {
+      display: flex;
+    }
+
+    .modal-content {
+      background: white;
+      border-radius: 12px;
+      padding: 30px;
+      max-width: 600px;
+      width: 90%;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+
+    .modal-header h3 {
+      color: #333;
+    }
+
+    .close-btn {
+      background: none;
+      border: none;
+      font-size: 1.5em;
+      cursor: pointer;
+      color: #666;
+    }
+
+    .close-btn:hover {
+      color: #333;
+    }
+
+    .output-container {
+      background: #1e1e1e;
+      color: #d4d4d4;
+      padding: 15px;
+      border-radius: 6px;
+      font-family: 'Courier New', monospace;
+      font-size: 0.9em;
+      max-height: 400px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    .form-group {
+      margin-bottom: 15px;
+    }
+
+    .form-group label {
+      display: block;
+      margin-bottom: 6px;
+      color: #333;
+      font-weight: 500;
+      font-size: 0.9em;
+    }
+
+    .form-group input,
+    .form-group textarea {
+      width: 100%;
+      padding: 8px;
+      border: 2px solid #e0e0e0;
+      border-radius: 6px;
+      font-size: 0.9em;
+      transition: border-color 0.3s;
+    }
+
+    .form-group input:focus,
+    .form-group textarea:focus {
+      outline: none;
+      border-color: #667eea;
+    }
+
+    .form-group textarea {
+      min-height: 100px;
+      resize: vertical;
+      font-family: monospace;
+    }
+
+    .form-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .checkbox-container {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .checkbox-container:hover {
+      background: #f8f9fa;
+    }
+
+    .checkbox-container input[type="checkbox"] {
+      width: auto;
+      margin: 0;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+    <div class="header">
+    <h1>🤖 Multi-Source Knowledge Base - 統合管理画面</h1>
+    <p>バッチ管理 → フォルダ選択 → AIチャット</p>
+    </div>
+
+  <div class="main-layout">
+    <!-- 左パネル: バッチ一覧 -->
+    <div class="panel">
+      <h2>📦 バッチ一覧</h2>
+      <div class="panel-content">
+        <ul class="batch-list" id="batchList">
+          <li class="empty-state">
+            <div class="empty-state-icon">📋</div>
+            <div>読み込み中...</div>
+          </li>
+        </ul>
+        <button class="btn btn-primary" onclick="openAddModal()" style="width: 100%; margin-top: 10px; font-size: 0.85em;">
+          ➕ 新規追加
+        </button>
+      </div>
+      </div>
+
+    <!-- 中央パネル: フォルダ一覧 -->
+    <div class="panel">
+      <h2>📁 フォルダ一覧</h2>
+      <div class="panel-content">
+        <ul class="folder-list" id="folderList">
+          <li class="empty-state">
+            <div class="empty-state-icon">📋</div>
+            <div>読み込み中...</div>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- 右パネル: AIチャット -->
+    <div class="panel">
+      <div class="chat-header">
+        <h2 style="margin: 0; border: none; padding: 0;">🤖 AIチャット</h2>
+        <div style="display: flex; gap: 5px; align-items: center;">
+          <button class="clear-chat-btn" onclick="clearChatHistory()" title="会話履歴をクリア">🗑️ クリア</button>
+          <div class="mode-buttons">
+            <button class="mode-btn active" data-mode="hybrid" onclick="setSearchMode('hybrid')">🔄</button>
+            <button class="mode-btn" data-mode="local" onclick="setSearchMode('local')">📁</button>
+            <button class="mode-btn" data-mode="esa" onclick="setSearchMode('esa')">☁️</button>
+          </div>
+        </div>
+      </div>
+      
+      <div class="selected-folders-info" id="selectedFoldersInfo" style="display: none;">
+        <strong>選択中:</strong> <span id="selectedFoldersText">なし</span>
+      </div>
+
+      <div class="messages" id="messages">
+        <div class="welcome-screen">
+          <h3>Knowledge Base Chatへようこそ</h3>
+          <p>左からフォルダを選択して、質問してください</p>
+          <div class="example-questions" id="exampleQuestions">
+            <!-- 質問例は自動生成されます -->
+          </div>
+        </div>
+      </div>
+
+      <div class="typing-indicator" id="typing-indicator">
+        AIが考えています
+      </div>
+
+      <div class="input-area">
+        <input 
+          type="text" 
+          id="message-input" 
+          placeholder="質問を入力してください..."
+          onkeypress="handleKeyPress(event)"
+        >
+        <button id="send-btn" onclick="sendMessage()">送信</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- バッチ追加/編集モーダル -->
+  <div class="modal" id="batchModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="modalTitle">バッチ編集</h3>
+        <button class="close-btn" onclick="closeBatchModal()">&times;</button>
+        </div>
+        <form id="batchForm" onsubmit="saveBatch(event)">
+          <div class="form-group">
+            <label for="batchName">バッチ名</label>
+          <input type="text" id="batchName" required placeholder="例: default">
+          </div>
+          
+          <!-- バッチタイプ選択を追加 -->
+          <div class="form-group">
+            <label>バッチタイプ</label>
+            <div style="display: flex; gap: 15px; margin-top: 8px;">
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="radio" name="batchType" value="esa" checked onchange="toggleBatchType()">
+                <span>📦 esaカテゴリ</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="radio" name="batchType" value="web" onchange="toggleBatchType()">
+                <span>🌐 Web URL</span>
+              </label>
+            </div>
+          </div>
+          
+          <!-- esaカテゴリ入力（デフォルト表示） -->
+          <div class="form-group" id="esaCategoryGroup">
+            <label for="batchCategories">カテゴリパス（1行に1つ）</label>
+          <textarea id="batchCategories" placeholder="議事録/設計効率化/三桜工業様定例"></textarea>
+          </div>
+          
+          <!-- Web URL入力（デフォルト非表示） -->
+          <div class="form-group" id="webUrlGroup" style="display: none;">
+            <label for="webUrl">開始URL</label>
+            <input type="url" id="webUrl" placeholder="https://example.com/docs">
+          </div>
+          
+          <div class="form-group" id="webOptionsGroup" style="display: none;">
+            <label for="webOutputDir">出力フォルダ（オプション）</label>
+            <input type="text" id="webOutputDir" placeholder="docs/web (デフォルト: docs)">
+            
+            <label for="webMaxDepth" style="margin-top: 10px; display: block;">最大深度（オプション）</label>
+            <input type="number" id="webMaxDepth" min="1" max="10" value="3" placeholder="3">
+          </div>
+          
+          <div class="form-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeBatchModal()">キャンセル</button>
+            <button type="submit" class="btn btn-primary" id="saveButton">保存</button>
+          </div>
+        </form>
+    </div>
+  </div>
+
+  <!-- 実行結果モーダル -->
+  <div class="modal" id="outputModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>実行結果</h3>
+        <button class="close-btn" onclick="closeOutputModal()">&times;</button>
+      </div>
+      <div id="outputPathContainer" style="display: none; margin-bottom: 15px;">
+        <label style="display: block; margin-bottom: 8px; color: #333; font-weight: 500;">出力先フォルダ:</label>
+        <div style="display: flex; gap: 10px;">
+          <input type="text" id="outputPath" readonly style="flex: 1; padding: 10px; border: 2px solid #e0e0e0; border-radius: 6px; font-family: monospace; background: #f8f9fa;">
+          <button class="btn btn-primary" onclick="copyOutputPath()" style="white-space: nowrap;">📋 コピー</button>
+        </div>
+      </div>
+      <div class="output-container" id="outputContent"></div>
+    </div>
+  </div>
+
+  <script>
+    let editingBatchName = null;
+    let selectedFolders = new Set();
+    let foldersData = []; // フォルダ一覧のデータを保持
+    let searchMode = 'hybrid';
+    let conversationHistory = [];
+
+    // ページ読み込み時にデータを取得
+    window.addEventListener('DOMContentLoaded', () => {
+      loadBatches();
+      loadFolders();
+      updateExampleQuestions(); // 初期の質問例を表示
+    });
+
+    // ===== バッチ管理機能 =====
+
+    async function loadBatches() {
+      try {
+        const response = await fetch('/api/batches');
+        const batches = await response.json();
+        displayBatches(batches);
+      } catch (error) {
+        console.error('バッチ一覧の読み込みエラー:', error);
+        document.getElementById('batchList').innerHTML = 
+          '<li class="empty-state"><div>エラーが発生しました</div></li>';
+      }
+    }
+
+    function displayBatches(batches) {
+      const list = document.getElementById('batchList');
+      const batchNames = Object.keys(batches);
+
+      if (batchNames.length === 0) {
+        list.innerHTML = `
+          <li class="empty-state">
+            <div class="empty-state-icon">📭</div>
+            <div>バッチ設定がありません</div>
+          </li>
+        `;
+        return;
+      }
+
+      list.innerHTML = batchNames.map(name => {
+        const batch = batches[name];
+        let displayText = '';
+        let batchType = '📦';
+        
+        if (typeof batch === 'object' && batch !== null && !Array.isArray(batch) && batch.type === 'web') {
+          // Web URLバッチ
+          displayText = batch.url || '(URLなし)';
+          batchType = '🌐';
+        } else if (Array.isArray(batch)) {
+          // esaカテゴリバッチ
+          displayText = batch.length > 0 
+            ? batch.slice(0, 2).join(', ') + (batch.length > 2 ? ` ...他${batch.length - 2}件` : '')
+            : '(カテゴリなし)';
+        } else {
+          displayText = '(不明な形式)';
+        }
+        
+        return `
+          <li class="batch-item">
+            <div class="batch-info">
+              <div class="batch-name">${batchType} ${escapeHtml(name)}</div>
+              <div class="batch-categories">${escapeHtml(displayText)}</div>
+            </div>
+            <div class="batch-actions">
+              <button class="btn btn-success btn-small" onclick="runBatch('${escapeHtml(name)}')" title="実行">▶️</button>
+              <button class="btn btn-edit btn-small" onclick="editBatch('${escapeHtml(name)}')" title="編集">✏️</button>
+              <button class="btn btn-danger btn-small" onclick="deleteBatch('${escapeHtml(name)}')" title="削除">🗑️</button>
+            </div>
+          </li>
+        `;
+      }).join('');
+    }
+
+    function openAddModal() {
+      editingBatchName = null;
+      document.getElementById('modalTitle').textContent = '新しいバッチを追加';
+      document.getElementById('batchForm').reset();
+      // バッチタイプをesaカテゴリにリセット
+      document.querySelector('input[name="batchType"][value="esa"]').checked = true;
+      toggleBatchType();
+      document.getElementById('batchModal').classList.add('active');
+    }
+    
+    // バッチタイプを切り替える関数
+    function toggleBatchType() {
+      const batchType = document.querySelector('input[name="batchType"]:checked').value;
+      const esaGroup = document.getElementById('esaCategoryGroup');
+      const webUrlGroup = document.getElementById('webUrlGroup');
+      const webOptionsGroup = document.getElementById('webOptionsGroup');
+      const batchCategories = document.getElementById('batchCategories');
+      const webUrl = document.getElementById('webUrl');
+      
+      if (batchType === 'esa') {
+        esaGroup.style.display = 'block';
+        webUrlGroup.style.display = 'none';
+        webOptionsGroup.style.display = 'none';
+        batchCategories.required = true;
+        webUrl.required = false;
+      } else {
+        esaGroup.style.display = 'none';
+        webUrlGroup.style.display = 'block';
+        webOptionsGroup.style.display = 'block';
+        batchCategories.required = false;
+        webUrl.required = true;
+      }
+    }
+
+    function closeBatchModal() {
+      document.getElementById('batchModal').classList.remove('active');
+      editingBatchName = null;
+    }
+
+    async function editBatch(name) {
+      try {
+        const response = await fetch(`/api/batches/${encodeURIComponent(name)}`);
+        const batch = await response.json();
+        
+        editingBatchName = name;
+        document.getElementById('modalTitle').textContent = 'バッチを編集';
+        document.getElementById('batchName').value = batch.name;
+        
+        // バッチタイプを判定
+        if (batch.type === 'web' || (typeof batch === 'object' && batch.url)) {
+          // Web URLバッチ
+          document.querySelector('input[name="batchType"][value="web"]').checked = true;
+          toggleBatchType();
+          document.getElementById('webUrl').value = batch.url || '';
+          document.getElementById('webOutputDir').value = batch.outputDir || 'docs';
+          document.getElementById('webMaxDepth').value = batch.maxDepth || 3;
+        } else {
+          // esaカテゴリバッチ
+          document.querySelector('input[name="batchType"][value="esa"]').checked = true;
+          toggleBatchType();
+          document.getElementById('batchCategories').value = Array.isArray(batch.categories) 
+            ? batch.categories.join('\n') 
+            : '';
+        }
+        
+        document.getElementById('batchModal').classList.add('active');
+      } catch (error) {
+        alert('バッチの読み込みに失敗しました: ' + error.message);
+      }
+    }
+
+    async function saveBatch(event) {
+      event.preventDefault();
+      
+      const name = document.getElementById('batchName').value.trim();
+      const batchType = document.querySelector('input[name="batchType"]:checked').value;
+      
+      if (!name) {
+        alert('バッチ名を入力してください');
+        return;
+      }
+
+      try {
+        if (batchType === 'esa') {
+          // 既存のesaカテゴリ処理
+          const categoriesText = document.getElementById('batchCategories').value.trim();
+          const categories = categoriesText.split('\n')
+            .map(line => line.trim())
+            .filter(line => line.length > 0);
+
+          if (categories.length === 0) {
+            alert('カテゴリパスを入力してください');
+            return;
+          }
+
+          if (editingBatchName && editingBatchName !== name) {
+            await fetch(`/api/batches/${encodeURIComponent(editingBatchName)}`, {
+              method: 'DELETE'
+            });
+          }
+
+          const response = await fetch('/api/batches', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, type: 'esa', categories })
+          });
+
+          const result = await response.json();
+          
+          if (response.ok) {
+            closeBatchModal();
+            loadBatches();
+          } else {
+            alert('エラー: ' + result.error);
+          }
+        } else {
+          // Web URL処理
+          const url = document.getElementById('webUrl').value.trim();
+          if (!url) {
+            alert('URLを入力してください');
+            return;
+          }
+
+          if (editingBatchName && editingBatchName !== name) {
+            await fetch(`/api/batches/${encodeURIComponent(editingBatchName)}`, {
+              method: 'DELETE'
+            });
+          }
+
+          const requestBody = {
+            name,
+            type: 'web',
+            url: url,
+            outputDir: document.getElementById('webOutputDir').value.trim() || 'docs',
+            maxDepth: parseInt(document.getElementById('webMaxDepth').value) || 3,
+            delay: 1000
+          };
+          
+          console.log('Web URLバッチ保存リクエスト:', requestBody);
+          
+          const response = await fetch('/api/batches', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestBody)
+          });
+
+          const result = await response.json();
+          
+          if (response.ok) {
+            closeBatchModal();
+            loadBatches();
+          } else {
+            alert('エラー: ' + result.error);
+          }
+        }
+      } catch (error) {
+        alert('保存に失敗しました: ' + error.message);
+      }
+    }
+
+    async function deleteBatch(name) {
+      if (!confirm(`バッチ "${name}" を削除してもよろしいですか？`)) {
+        return;
+      }
+
+      try {
+        const response = await fetch(`/api/batches/${encodeURIComponent(name)}`, {
+          method: 'DELETE'
+        });
+        
+        if (response.ok) {
+          loadBatches();
+        } else {
+          const result = await response.json();
+          alert('エラー: ' + result.error);
+        }
+      } catch (error) {
+        alert('削除に失敗しました: ' + error.message);
+      }
+    }
+
+    async function runBatch(name) {
+      if (!confirm(`バッチ "${name}" を実行しますか？`)) {
+        return;
+      }
+
+      const modal = document.getElementById('outputModal');
+      const outputContent = document.getElementById('outputContent');
+      const outputPathContainer = document.getElementById('outputPathContainer');
+      
+      modal.classList.add('active');
+      outputContent.textContent = 'バッチを実行中...\n\n';
+      outputPathContainer.style.display = 'none';
+
+      try {
+        // バッチを実行（タイプに関わらず同じエンドポイントを使用）
+        const result = await fetch(`/api/batches/${encodeURIComponent(name)}/run`, {
+          method: 'POST'
+        });
+
+        const resultData = await result.json();
+        
+        if (resultData.output) {
+          outputContent.textContent = resultData.output;
+        }
+
+        if (resultData.outputPath) {
+          document.getElementById('outputPath').value = resultData.outputPath;
+          outputPathContainer.style.display = 'block';
+        }
+
+        // 成功判定を改善：プロセスが正常終了している場合、または出力に成功メッセージが含まれている場合は成功として扱う
+        const hasSuccessMessage = resultData.output && (
+          resultData.output.includes('✅ ダウンロード完了') ||
+          resultData.output.includes('保存しました:') ||
+          resultData.output.includes('処理済み:')
+        );
+        const isProcessSuccess = resultData.success === true || 
+                                 resultData.exitCode === 0 || 
+                                 resultData.exitCode === null;
+        
+        if (isProcessSuccess || hasSuccessMessage) {
+          // エラーメッセージが含まれていても、プロセスが正常終了している場合は警告色（オレンジ）で表示
+          const hasErrors = resultData.output && (
+            resultData.output.includes('❌') ||
+            resultData.output.includes('エラー:') ||
+            resultData.output.includes('Failed to fetch')
+          );
+          
+          if (hasErrors && !isProcessSuccess) {
+            // エラーがあるが、プロセス自体は正常終了している場合は警告色
+            outputContent.style.color = '#ff9800';
+          } else {
+            // 完全に成功している場合は緑色
+            outputContent.style.color = '#4caf50';
+          }
+        } else {
+          // プロセスが失敗した場合は赤色
+          outputContent.style.color = '#f44336';
+        }
+
+        loadFolders(); // フォルダ一覧を更新
+      } catch (error) {
+        outputContent.textContent = 'エラー: ' + error.message;
+        outputContent.style.color = '#f44336';
+      }
+    }
+
+    function closeOutputModal() {
+      document.getElementById('outputModal').classList.remove('active');
+    }
+
+    function copyOutputPath() {
+      const outputPathInput = document.getElementById('outputPath');
+      outputPathInput.select();
+      document.execCommand('copy');
+      alert('コピーしました');
+    }
+
+    // ===== フォルダ管理機能 =====
+
+    async function loadFolders() {
+      try {
+        const response = await fetch('/api/folders');
+        const folders = await response.json();
+        foldersData = folders; // フォルダデータを保持
+        displayFolders(folders);
+      } catch (error) {
+        console.error('フォルダ一覧の読み込みエラー:', error);
+        document.getElementById('folderList').innerHTML = 
+          '<li class="empty-state"><div>エラーが発生しました</div></li>';
+      }
+    }
+
+    function displayFolders(folders) {
+      const list = document.getElementById('folderList');
+
+      if (folders.length === 0) {
+        list.innerHTML = `
+          <li class="empty-state">
+            <div class="empty-state-icon">📭</div>
+            <div>フォルダがありません</div>
+          </li>
+        `;
+        return;
+      }
+
+      list.innerHTML = folders.map(folder => {
+        const createdAt = new Date(folder.createdAt).toLocaleString('ja-JP');
+        const isSelected = selectedFolders.has(folder.name);
+        const indexedBadge = folder.indexed 
+          ? `<span class="badge badge-indexed">✓ ${folder.indexedCount}件</span>`
+          : `<span class="badge badge-not-indexed">未</span>`;
+        
+        return `
+          <li class="folder-item ${isSelected ? 'selected' : ''}" onclick="toggleFolderSelection('${escapeHtml(folder.name)}')">
+            <div class="folder-info">
+              <div class="folder-name">${escapeHtml(folder.name)} ${indexedBadge}</div>
+              <div class="folder-meta">
+                📅 ${createdAt}<br>
+                📄 ${folder.fileCount}ファイル
+              </div>
+            </div>
+            <div class="folder-actions" onclick="event.stopPropagation()">
+              <button class="btn btn-success btn-small" onclick="indexFolder('${escapeHtml(folder.name)}')" title="インデックス化">🔍</button>
+              <button class="btn btn-danger btn-small" onclick="deleteFolder('${escapeHtml(folder.name)}')" title="削除">🗑️</button>
+            </div>
+          </li>
+        `;
+      }).join('');
+    }
+
+    function toggleFolderSelection(folderName) {
+      if (selectedFolders.has(folderName)) {
+        selectedFolders.delete(folderName);
+        // 選択解除時に警告も非表示にする
+        checkAndUpdateWarnings();
+      } else {
+        // フォルダを選択する前にインデックス状態をチェック
+        const folder = foldersData.find(f => f.name === folderName);
+        if (folder && !folder.indexed) {
+          // インデックス化されていない場合は警告を表示
+          const confirmMessage = `フォルダ「${folderName}」はインデックス化されていません。\n\nインデックス化されていないフォルダでは、AIチャットの検索精度が低下する可能性があります。\n\nインデックス化を実行しますか？`;
+          if (confirm(confirmMessage)) {
+            // インデックス化を実行（確認をスキップして実行）
+            selectedFolders.add(folderName);
+            indexFolder(folderName, true).then(() => {
+              // インデックス化完了後にフォルダ一覧を更新して警告をチェック
+              loadFolders();
+              checkAndUpdateWarnings();
+            }).catch(() => {
+              // インデックス化がキャンセルされた場合でも警告を表示
+              checkAndUpdateWarnings();
+            });
+          } else {
+            // キャンセルした場合でも選択は追加（ユーザーの意図を尊重）
+            selectedFolders.add(folderName);
+            // 警告メッセージを表示
+            showWarning(`⚠️ フォルダ「${folderName}」はインデックス化されていません。検索精度が低下する可能性があります。`);
+          }
+        } else {
+          selectedFolders.add(folderName);
+          // 選択後に警告をチェック
+          checkAndUpdateWarnings();
+        }
+      }
+      updateSelectedFoldersInfo();
+      loadFolders(); // 再描画
+    }
+    
+    // 選択されたフォルダのインデックス状態をチェックして警告を更新
+    function checkAndUpdateWarnings() {
+      // 既存の警告を削除
+      const existingWarning = document.getElementById('indexWarning');
+      if (existingWarning) {
+        existingWarning.remove();
+      }
+      
+      // 選択されたフォルダのうち、インデックス化されていないものをチェック
+      const unindexedFolders = Array.from(selectedFolders).filter(folderName => {
+        const folder = foldersData.find(f => f.name === folderName);
+        return folder && !folder.indexed;
+      });
+      
+      if (unindexedFolders.length > 0) {
+        const folderNames = unindexedFolders.join('、');
+        showWarning(`⚠️ 以下のフォルダはインデックス化されていません: ${folderNames}。検索精度が低下する可能性があります。`);
+      }
+    }
+    
+    // 警告メッセージを表示する関数
+    function showWarning(message) {
+      // 既存の警告があれば削除
+      const existingWarning = document.getElementById('indexWarning');
+      if (existingWarning) {
+        existingWarning.remove();
+      }
+      
+      // 警告メッセージを作成
+      const warningDiv = document.createElement('div');
+      warningDiv.id = 'indexWarning';
+      warningDiv.className = 'warning-message';
+      warningDiv.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span>${message}</span>
+          <button onclick="this.parentElement.parentElement.remove()" style="background: none; border: none; font-size: 18px; cursor: pointer; padding: 0; margin-left: auto;">✕</button>
+        </div>
+      `;
+      
+      // 選択フォルダ情報の下に挿入
+      const selectedFoldersInfo = document.getElementById('selectedFoldersInfo');
+      if (selectedFoldersInfo && selectedFoldersInfo.parentNode) {
+        selectedFoldersInfo.parentNode.insertBefore(warningDiv, selectedFoldersInfo.nextSibling);
+      } else {
+        // フォールバック: チャットヘッダーの下に挿入
+        const chatHeader = document.querySelector('.chat-header');
+        if (chatHeader && chatHeader.parentNode) {
+          chatHeader.parentNode.insertBefore(warningDiv, chatHeader.nextSibling);
+        }
+      }
+      
+      // 5秒後に自動的に非表示（オプション）
+      setTimeout(() => {
+        if (warningDiv.parentNode) {
+          warningDiv.remove();
+        }
+      }, 10000);
+    }
+
+    function updateSelectedFoldersInfo() {
+      const info = document.getElementById('selectedFoldersInfo');
+      const text = document.getElementById('selectedFoldersText');
+      
+      if (selectedFolders.size > 0) {
+        text.textContent = Array.from(selectedFolders).join(', ');
+        info.style.display = 'block';
+      } else {
+        info.style.display = 'none';
+      }
+      
+      // 質問例を自動生成
+      updateExampleQuestions();
+    }
+
+    // 選択されたフォルダに基づいて質問例を自動生成
+    async function updateExampleQuestions() {
+      const exampleQuestionsDiv = document.getElementById('exampleQuestions');
+      if (!exampleQuestionsDiv) return;
+
+      // 選択されたフォルダがない場合は質問例を表示しない
+      if (selectedFolders.size === 0) {
+        exampleQuestionsDiv.innerHTML = '';
+        return;
+      }
+
+      try {
+        // 選択されたフォルダのドキュメント情報を取得
+        const folderDataPromises = Array.from(selectedFolders).map(async (folderName) => {
+          try {
+            const response = await fetch(`/api/folders/${encodeURIComponent(folderName)}/documents`);
+            if (!response.ok) return null;
+            return await response.json();
+          } catch (error) {
+            console.error(`Error fetching documents for ${folderName}:`, error);
+            return null;
+          }
+        });
+
+        const folderDataList = (await Promise.all(folderDataPromises)).filter(d => d !== null);
+        
+        // すべてのドキュメントとカテゴリを集約
+        const allDocuments = [];
+        const allCategories = new Set();
+        
+        folderDataList.forEach(data => {
+          allDocuments.push(...(data.documents || []));
+          (data.categories || []).forEach(cat => allCategories.add(cat));
+        });
+
+        // 質問例を生成
+        const questions = generateExampleQuestions(folderDataList, allDocuments, Array.from(allCategories));
+        
+        // 質問例を表示
+        exampleQuestionsDiv.innerHTML = questions.map(q => 
+          `<button class="example-btn" onclick="sendExampleQuestion('${escapeHtml(q)}')">💬 ${escapeHtml(q)}</button>`
+        ).join('');
+      } catch (error) {
+        console.error('Error updating example questions:', error);
+        // エラー時はデフォルトの質問例を表示
+        exampleQuestionsDiv.innerHTML = `
+          <button class="example-btn" onclick="sendExampleQuestion('選択したフォルダの内容について教えて')">
+            💬 選択したフォルダの内容について
+          </button>
+        `;
+      }
+    }
+
+    // 質問例を生成する関数
+    function generateExampleQuestions(folderDataList, documents, categories) {
+      const questions = [];
+      
+      // フォルダ名からキーワードを抽出
+      const folderKeywords = new Set();
+      folderDataList.forEach(data => {
+        const folderName = data.folderName || '';
+        // 日付プレフィックスを除去
+        const nameWithoutDate = folderName.replace(/^\d{8}_\d{6}_/, '');
+        // キーワードを抽出（日本語と英数字）
+        const keywords = nameWithoutDate.match(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF\w]+/g) || [];
+        keywords.forEach(k => {
+          if (k.length > 2) folderKeywords.add(k);
+        });
+      });
+
+      // ドキュメントタイトルから主要なトピックを抽出
+      const titleKeywords = new Set();
+      documents.slice(0, 20).forEach(doc => {
+        if (doc.title) {
+          const words = doc.title.match(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF\w]+/g) || [];
+          words.forEach(w => {
+            if (w.length > 2 && w.length < 20) titleKeywords.add(w);
+          });
+        }
+      });
+
+      // カテゴリからキーワードを抽出
+      const categoryKeywords = new Set();
+      categories.forEach(cat => {
+        if (cat) {
+          const words = cat.split(/[\/\\]/).filter(w => w.length > 2);
+          words.forEach(w => categoryKeywords.add(w));
+        }
+      });
+
+      // 質問パターン
+      const questionPatterns = [
+        'について教えて',
+        'の実装方法',
+        'について',
+        'を要約して',
+        'の最新状況',
+        'の進捗状況',
+        'の課題',
+        'の改善方法',
+      ];
+
+      // キーワードの優先順位: フォルダ名 > カテゴリ > タイトル
+      const allKeywords = [
+        ...Array.from(folderKeywords).slice(0, 5),
+        ...Array.from(categoryKeywords).slice(0, 3),
+        ...Array.from(titleKeywords).slice(0, 5),
+      ];
+
+      // 重複を除去
+      const uniqueKeywords = [...new Set(allKeywords)].slice(0, 10);
+
+      // 質問を生成（最大3つ）
+      let questionCount = 0;
+      for (const keyword of uniqueKeywords) {
+        if (questionCount >= 3) break;
+        
+        // キーワードに応じた質問パターンを選択
+        let pattern;
+        if (keyword.includes('議事録') || keyword.includes('定例')) {
+          pattern = 'を要約して';
+        } else if (keyword.includes('設計') || keyword.includes('実装')) {
+          pattern = 'について教えて';
+        } else if (keyword.includes('課題') || keyword.includes('問題')) {
+          pattern = 'について';
+        } else {
+          pattern = questionPatterns[questionCount % questionPatterns.length];
+        }
+        
+        questions.push(`${keyword}${pattern}`);
+        questionCount++;
+      }
+
+      // 質問が少ない場合は汎用的な質問を追加
+      if (questions.length < 3) {
+        if (selectedFolders.size === 1) {
+          const folderName = Array.from(selectedFolders)[0].replace(/^\d{8}_\d{6}_/, '');
+          questions.push(`${folderName}の内容について教えて`);
+        } else {
+          questions.push('選択したフォルダの内容について教えて');
+        }
+      }
+
+      return questions.slice(0, 3);
+    }
+
+    async function indexFolder(folderName, skipConfirm = false) {
+      // オプション選択モーダルを表示（skipConfirmがfalseの場合）
+      let forceReindex = false;
+      
+      if (!skipConfirm) {
+        // オプション選択の確認ダイアログ
+        const useIncremental = confirm(
+          `フォルダ "${folderName}" をインデックス化しますか？\n\n` +
+          `「差分更新のみ」を選択すると、変更・追加されたファイルのみを処理します。\n\n` +
+          `OK: 差分更新のみ（推奨）\n` +
+          `キャンセル: 全件再インデックス`
+        );
+        
+        if (!useIncremental) {
+          // 全件再インデックスを選択した場合
+          if (!confirm(`全件再インデックスを実行しますか？\n\nこの操作は時間がかかる場合があります。`)) {
+            return Promise.reject(new Error('キャンセルされました'));
+          }
+          forceReindex = true;
+        }
+      }
+
+      const modal = document.getElementById('outputModal');
+      const outputContent = document.getElementById('outputContent');
+      
+      modal.classList.add('active');
+      outputContent.textContent = `フォルダ "${folderName}" をインデックス化中...\n\n`;
+      outputContent.style.color = '#d4d4d4';
+
+      try {
+        const response = await fetch(`/api/folders/${encodeURIComponent(folderName)}/index`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forceReindex: forceReindex })
+        });
+
+        const result = await response.json();
+        
+        if (response.ok) {
+          const modeText = forceReindex ? '全件再インデックス' : '差分更新';
+          outputContent.textContent = `✅ インデックス化が完了しました（${modeText}）\n\n` +
+            `フォルダ: ${folderName}\n` +
+            `インデックス化されたドキュメント数: ${result.documentCount}件\n` +
+            `更新: ${result.updatedCount || 0}件\n` +
+            `スキップ: ${result.skippedCount || 0}件\n` +
+            `最終更新: ${new Date(result.lastUpdated).toLocaleString('ja-JP')}`;
+          outputContent.style.color = '#4caf50';
+          loadFolders();
+          return result;
+        } else {
+          outputContent.textContent = 'エラー: ' + (result.error || 'インデックス化に失敗しました');
+          outputContent.style.color = '#f44336';
+          throw new Error(result.error || 'インデックス化に失敗しました');
+        }
+      } catch (error) {
+        outputContent.textContent = 'エラー: ' + error.message;
+        outputContent.style.color = '#f44336';
+        throw error;
+      }
+    }
+
+    async function deleteFolder(folderName) {
+      if (!confirm(`フォルダ "${folderName}" を削除してもよろしいですか？\n\nこの操作は取り消せません。`)) {
+        return;
+      }
+
+      try {
+        const response = await fetch(`/api/folders/${encodeURIComponent(folderName)}`, {
+          method: 'DELETE'
+        });
+
+        const result = await response.json();
+        
+        if (response.ok) {
+          selectedFolders.delete(folderName);
+          updateSelectedFoldersInfo();
+          loadFolders();
+        } else {
+          alert('エラー: ' + (result.error || '削除に失敗しました'));
+        }
+      } catch (error) {
+        alert('削除に失敗しました: ' + error.message);
+      }
+    }
+
+    // ===== チャット機能 =====
+
+    function setSearchMode(mode) {
+      searchMode = mode;
+      document.querySelectorAll('.mode-btn').forEach(btn => {
+        btn.classList.remove('active');
+        if (btn.dataset.mode === mode) {
+          btn.classList.add('active');
+        }
+      });
+    }
+
+    function sendExampleQuestion(question) {
+      document.getElementById('message-input').value = question;
+      sendMessage();
+    }
+
+    // 会話履歴をクリア
+    function clearChatHistory() {
+      if (!confirm('会話履歴をクリアしますか？\n\nこの操作は取り消せません。')) {
+        return;
+      }
+      
+      conversationHistory = [];
+      
+      // メッセージをクリア（ウェルカム画面を表示）
+      const messagesDiv = document.getElementById('messages');
+      messagesDiv.innerHTML = `
+        <div class="welcome-screen">
+          <h3>Knowledge Base Chatへようこそ</h3>
+          <p>左からフォルダを選択して、質問してください</p>
+          <div class="example-questions" id="exampleQuestions">
+            <!-- 質問例は自動生成されます -->
+          </div>
+        </div>
+      `;
+      
+      // 質問例を再生成
+      updateExampleQuestions();
+      
+      // トースト通知を表示
+      showToast('✅ 会話履歴をクリアしました', 'success');
+    }
+
+    function handleKeyPress(event) {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendMessage();
+      }
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('message-input');
+      const message = input.value.trim();
+
+      if (!message) return;
+
+      input.value = '';
+      input.disabled = true;
+      document.getElementById('send-btn').disabled = true;
+
+      const welcomeScreen = document.querySelector('.welcome-screen');
+      if (welcomeScreen) {
+        welcomeScreen.remove();
+      }
+
+      addMessage('user', message);
+
+      const typingIndicator = document.getElementById('typing-indicator');
+      typingIndicator.classList.add('active');
+
+      try {
+        // ストリーミング対応のリクエスト
+        const response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            conversationHistory,
+            searchMode,
+            useVectorSearch: true,
+            selectedFolders: Array.from(selectedFolders), // 選択されたフォルダを送信
+            stream: true, // ストリーミングを有効化
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        // ストリーミングレスポンスを処理
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let sources = [];
+        let fullAnswer = '';
+        let assistantMessageDiv = null;
+        let contentDiv = null;
+        let lastRenderTime = 0;
+        const RENDER_THROTTLE_MS = 100; // レンダリング頻度を100msに制限
+
+        typingIndicator.classList.remove('active');
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || ''; // 最後の不完全な行を保持
+
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              try {
+                const data = JSON.parse(line.slice(6));
+
+                if (data.type === 'sources') {
+                  // ソース情報を受信
+                  sources = data.sources || [];
+                  // アシスタントメッセージを事前に作成
+                  assistantMessageDiv = document.createElement('div');
+                  assistantMessageDiv.className = 'message assistant';
+                  
+                  const contentWrapper = document.createElement('div');
+                  contentWrapper.className = 'message-content';
+                  
+                  const previewDiv = document.createElement('div');
+                  previewDiv.className = 'message-content-preview';
+                  contentWrapper.appendChild(previewDiv);
+                  
+                  const rawDiv = document.createElement('div');
+                  rawDiv.className = 'message-content-raw hidden';
+                  contentWrapper.appendChild(rawDiv);
+                  
+                  assistantMessageDiv.appendChild(contentWrapper);
+                  
+                  // 切り替えボタン
+                  const toggleButton = document.createElement('button');
+                  toggleButton.className = 'message-view-toggle';
+                  toggleButton.textContent = '📄 マークダウン';
+                  toggleButton.onclick = () => toggleMessageView(toggleButton);
+                  assistantMessageDiv.appendChild(toggleButton);
+                  
+                  document.getElementById('messages').appendChild(assistantMessageDiv);
+                  contentDiv = previewDiv; // プレビューディブを参照
+                } else if (data.type === 'content') {
+                  // コンテンツチャンクを受信
+                  if (contentDiv) {
+                    fullAnswer += data.content;
+                    // パフォーマンス最適化: レンダリング頻度を制限
+                    const now = Date.now();
+                    if (now - lastRenderTime >= RENDER_THROTTLE_MS) {
+                      // マークダウンをレンダリングして表示（ストリーミング中も更新）
+                      contentDiv.innerHTML = renderMarkdown(fullAnswer);
+                      // マークダウン表示も更新
+                      const rawDiv = assistantMessageDiv?.querySelector('.message-content-raw');
+                      if (rawDiv) {
+                        rawDiv.textContent = fullAnswer;
+                      }
+                      // 自動スクロール
+                      contentDiv.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                      lastRenderTime = now;
+                    }
+                  }
+                } else if (data.type === 'usage') {
+                  // 使用量情報（オプションで表示）
+                  console.log('Token usage:', data.usage);
+                } else if (data.type === 'done') {
+                  // ストリーミング完了
+                  // 最終的なマークダウンを再レンダリング（Mermaid/PlantUMLの最終処理）
+                  if (contentDiv) {
+                    contentDiv.innerHTML = renderMarkdown(fullAnswer);
+                    // マークダウン表示も最終更新
+                    const rawDiv = assistantMessageDiv?.querySelector('.message-content-raw');
+                    if (rawDiv) {
+                      rawDiv.textContent = fullAnswer;
+                    }
+                    // Mermaid図を確実にレンダリング
+                    setTimeout(() => {
+                      renderMermaidDiagrams();
+                    }, 200);
+                    
+                    // コピーボタンを追加（まだない場合）
+                    if (assistantMessageDiv && !assistantMessageDiv.querySelector('.message-copy-btn')) {
+                      const copyButton = document.createElement('button');
+                      copyButton.className = 'message-copy-btn';
+                      copyButton.textContent = '📋 コピー';
+                      copyButton.onclick = () => copyMessageToClipboard(assistantMessageDiv, fullAnswer);
+                      assistantMessageDiv.appendChild(copyButton);
+                    }
+                  }
+                  
+                  if (assistantMessageDiv && sources.length > 0) {
+                    // ソース情報を追加
+                    const sourcesDiv = document.createElement('div');
+                    sourcesDiv.className = 'sources';
+                    sourcesDiv.innerHTML = '<strong>参考資料:</strong>';
+
+                    for (const source of sources) {
+                      const sourceItem = document.createElement('div');
+                      sourceItem.className = 'source-item';
+                      
+                      const badge = document.createElement('span');
+                      badge.className = `source-badge ${source.type}`;
+                      badge.textContent = source.type === 'local' ? '📁' : '☁️';
+                      
+                      const link = document.createElement('a');
+                      link.href = source.url || '#';
+                      link.textContent = source.title;
+                      link.target = '_blank';
+                      
+                      sourceItem.appendChild(badge);
+                      sourceItem.appendChild(link);
+                      sourcesDiv.appendChild(sourceItem);
+                    }
+                    
+                    assistantMessageDiv.appendChild(sourcesDiv);
+                  }
+                } else if (data.type === 'error') {
+                  throw new Error(data.error || 'Unknown error');
+                }
+              } catch (parseError) {
+                console.error('Error parsing SSE data:', parseError, line);
+              }
+            }
+          }
+        }
+
+        // ストリーミング完了後の最終レンダリング（最後のチャンクが処理されていない場合に備える）
+        if (contentDiv && fullAnswer) {
+          contentDiv.innerHTML = renderMarkdown(fullAnswer);
+          const rawDiv = assistantMessageDiv?.querySelector('.message-content-raw');
+          if (rawDiv) {
+            rawDiv.textContent = fullAnswer;
+          }
+          // Mermaid図を確実にレンダリング
+          setTimeout(() => {
+            renderMermaidDiagrams();
+          }, 200);
+          
+          // コピーボタンを追加（まだない場合）
+          if (assistantMessageDiv && !assistantMessageDiv.querySelector('.message-copy-btn')) {
+            const copyButton = document.createElement('button');
+            copyButton.className = 'message-copy-btn';
+            copyButton.textContent = '📋 コピー';
+            copyButton.onclick = () => copyMessageToClipboard(assistantMessageDiv, fullAnswer);
+            assistantMessageDiv.appendChild(copyButton);
+          }
+        }
+
+        // 会話履歴を更新（直近10往復まで = 20件保持）
+        conversationHistory.push({ role: 'user', content: message });
+        conversationHistory.push({ role: 'assistant', content: fullAnswer });
+        if (conversationHistory.length > 20) {
+          conversationHistory = conversationHistory.slice(-20);
+        }
+
+      } catch (error) {
+        console.error('Error:', error);
+        typingIndicator.classList.remove('active');
+        addMessage('assistant', `エラーが発生しました: ${error.message}`);
+      } finally {
+        input.disabled = false;
+        document.getElementById('send-btn').disabled = false;
+        input.focus();
+      }
+    }
+
+    function addMessage(role, content, sources = []) {
+      const messagesDiv = document.getElementById('messages');
+      const messageDiv = document.createElement('div');
+      messageDiv.className = `message ${role}`;
+
+      const contentWrapper = document.createElement('div');
+      contentWrapper.className = 'message-content';
+
+      if (role === 'assistant') {
+        // アシスタントメッセージ: プレビューとマークダウンの切り替え機能を追加
+        const previewDiv = document.createElement('div');
+        previewDiv.className = 'message-content-preview';
+        previewDiv.innerHTML = renderMarkdown(content);
+        contentWrapper.appendChild(previewDiv);
+
+        const rawDiv = document.createElement('div');
+        rawDiv.className = 'message-content-raw hidden';
+        rawDiv.textContent = content;
+        contentWrapper.appendChild(rawDiv);
+
+        // コピーボタン
+        const copyButton = document.createElement('button');
+        copyButton.className = 'message-copy-btn';
+        copyButton.textContent = '📋 コピー';
+        copyButton.onclick = () => copyMessageToClipboard(messageDiv, content);
+        messageDiv.appendChild(copyButton);
+
+        // 切り替えボタン
+        const toggleButton = document.createElement('button');
+        toggleButton.className = 'message-view-toggle';
+        toggleButton.textContent = '📄 マークダウン';
+        toggleButton.onclick = () => toggleMessageView(toggleButton);
+        messageDiv.appendChild(toggleButton);
+      } else {
+        // ユーザーメッセージ: 通常のテキスト表示
+        contentWrapper.textContent = content;
+      }
+
+      messageDiv.appendChild(contentWrapper);
+
+      if (sources && sources.length > 0) {
+        const sourcesDiv = document.createElement('div');
+        sourcesDiv.className = 'sources';
+        sourcesDiv.innerHTML = '<strong>参考資料:</strong>';
+
+        for (const source of sources) {
+          const sourceItem = document.createElement('div');
+          sourceItem.className = 'source-item';
+          
+          const badge = document.createElement('span');
+          badge.className = `source-badge ${source.type}`;
+          badge.textContent = source.type === 'local' ? '📁' : '☁️';
+          
+          const link = document.createElement('a');
+          link.href = source.url || '#';
+          link.textContent = source.title;
+          link.target = '_blank';
+          
+          sourceItem.appendChild(badge);
+          sourceItem.appendChild(link);
+          sourcesDiv.appendChild(sourceItem);
+        }
+
+        messageDiv.appendChild(sourcesDiv);
+      }
+
+      messagesDiv.appendChild(messageDiv);
+      messagesDiv.scrollTop = messagesDiv.scrollHeight;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    document.getElementById('outputModal').addEventListener('click', (e) => {
+      if (e.target.id === 'outputModal') {
+        closeOutputModal();
+      }
+    });
+
+    document.getElementById('batchModal').addEventListener('click', (e) => {
+      if (e.target.id === 'batchModal') {
+        closeBatchModal();
+      }
+    });
+
+    // ===== マークダウン処理 =====
+    
+    // Mermaid初期化
+    if (typeof mermaid !== 'undefined') {
+      mermaid.initialize({ 
+        startOnLoad: false,
+        theme: 'default',
+        securityLevel: 'loose'
+      });
+    }
+
+    // marked.js設定
+    if (typeof marked !== 'undefined') {
+      marked.setOptions({
+        breaks: true,
+        gfm: true,
+        highlight: function(code, lang) {
+          if (lang && hljs.getLanguage(lang)) {
+            try {
+              return hljs.highlight(code, { language: lang }).value;
+            } catch (err) {
+              console.error('Highlight error:', err);
+            }
+          }
+          return hljs.highlightAuto(code).value;
+        }
+      });
+
+      // カスタムレンダラー: MermaidとPlantUMLの処理
+      const renderer = new marked.Renderer();
+      const originalCode = renderer.code.bind(renderer);
+      
+      renderer.code = function(code, infostring, escaped) {
+        const lang = (infostring || '').trim().toLowerCase();
+        
+        // Mermaid図の処理
+        if (lang === 'mermaid') {
+          const id = 'mermaid-' + Math.random().toString(36).substr(2, 9);
+          return `<div class="mermaid" id="${id}">${code}</div>`;
+        }
+        
+        // PlantUML図の処理
+        if (lang === 'plantuml' || lang === 'puml' || code.trim().startsWith('@startuml')) {
+          try {
+            let encoded;
+            // plantuml-encoderライブラリが利用可能な場合
+            if (typeof plantumlEncoder !== 'undefined' && plantumlEncoder && plantumlEncoder.encode) {
+              encoded = plantumlEncoder.encode(code);
+            } else if (typeof pako !== 'undefined') {
+              // pako (zlib) ライブラリが利用可能な場合: Deflate圧縮 + Base64エンコード
+              const deflated = pako.deflate(code, { to: 'string' });
+              encoded = btoa(String.fromCharCode.apply(null, new Uint8Array(deflated)))
+                .replace(/\+/g, '-')
+                .replace(/\//g, '_')
+                .replace(/=/g, '');
+            } else {
+              // フォールバック: 簡易エンコード（PlantUMLサーバーが対応していない可能性あり）
+              // 注意: この方法は完全ではないが、簡単な図では動作する可能性がある
+              console.warn('PlantUML encoder not available, using fallback encoding');
+              encoded = btoa(unescape(encodeURIComponent(code)))
+                .replace(/\+/g, '-')
+                .replace(/\//g, '_')
+                .replace(/=/g, '');
+            }
+            const svgUrl = `https://www.plantuml.com/plantuml/svg/${encoded}`;
+            return `<div class="plantuml-diagram"><img src="${svgUrl}" alt="PlantUML diagram" loading="lazy" onerror="this.parentElement.innerHTML='<p style=\'color:red;\'>PlantUML図のレンダリングに失敗しました。plantuml-encoderライブラリの読み込みを確認してください。</p>'"></div>`;
+          } catch (err) {
+            console.error('PlantUML encoding error:', err);
+            return `<div class="plantuml-diagram"><p style="color:red;">PlantUML図のエンコードに失敗しました: ${err.message}</p></div>`;
+          }
+        }
+        
+        // 通常のコードブロック
+        return originalCode(code, infostring, escaped);
+      };
+
+      marked.setOptions({ renderer });
+    }
+
+    // マークダウンをレンダリング
+    function renderMarkdown(markdown) {
+      if (typeof marked === 'undefined') {
+        return escapeHtml(markdown);
+      }
+      
+      try {
+        const html = marked.parse(markdown);
+        
+        // Mermaid図をレンダリング（DOMに追加された後に実行）
+        // requestAnimationFrameを使用して、DOM更新後に確実に実行
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            renderMermaidDiagrams();
+          }, 50);
+        });
+        
+        return html;
+      } catch (err) {
+        console.error('Markdown rendering error:', err);
+        return escapeHtml(markdown);
+      }
+    }
+
+    // Mermaid図をレンダリングする関数
+    function renderMermaidDiagrams() {
+      if (typeof mermaid === 'undefined') {
+        return;
+      }
+
+      try {
+        // 未処理のMermaid要素を取得
+        const mermaidElements = document.querySelectorAll('.mermaid:not([data-processed])');
+        
+        if (mermaidElements.length === 0) {
+          return;
+        }
+
+        mermaidElements.forEach(el => {
+          // 処理済みフラグを設定（重複処理を防ぐ）
+          el.setAttribute('data-processed', 'true');
+          
+          // 元のコンテンツを保存（エラー時に表示用）
+          const originalContent = el.textContent;
+          
+          // Mermaidをレンダリング
+          mermaid.run({
+            nodes: [el],
+            suppressErrors: false
+          }).then(() => {
+            console.log('Mermaid diagram rendered successfully');
+          }).catch(err => {
+            console.error('Mermaid rendering error:', err);
+            // エラー時は元のコンテンツとエラーメッセージを表示
+            el.innerHTML = `<div style="color:red; padding: 10px; border: 1px solid red; border-radius: 4px;">
+              <strong>Mermaid図のレンダリングに失敗しました</strong><br>
+              <small>エラー: ${err.message || 'Unknown error'}</small><br>
+              <details style="margin-top: 10px;">
+                <summary>元のコード</summary>
+                <pre style="background: #f5f5f5; padding: 10px; margin-top: 5px; overflow-x: auto;">${escapeHtml(originalContent)}</pre>
+              </details>
+            </div>`;
+            // 処理済みフラグをリセット（再試行可能にする）
+            el.removeAttribute('data-processed');
+          });
+        });
+      } catch (err) {
+        console.error('Error in renderMermaidDiagrams:', err);
+      }
+    }
+
+    // 表示モードを切り替え
+    function toggleMessageView(button) {
+      const messageDiv = button.closest('.message');
+      const previewDiv = messageDiv.querySelector('.message-content-preview');
+      const rawDiv = messageDiv.querySelector('.message-content-raw');
+      
+      if (previewDiv && rawDiv) {
+        const isPreview = !previewDiv.classList.contains('hidden');
+        
+        if (isPreview) {
+          // プレビューからマークダウンに切り替え
+          previewDiv.classList.add('hidden');
+          rawDiv.classList.remove('hidden');
+          button.textContent = '👁️ プレビュー';
+        } else {
+          // マークダウンからプレビューに切り替え
+          rawDiv.classList.add('hidden');
+          previewDiv.classList.remove('hidden');
+          button.textContent = '📄 マークダウン';
+        }
+      }
+    }
+
+    // メッセージをクリップボードにコピー
+    async function copyMessageToClipboard(messageDiv, content) {
+      try {
+        // 現在の表示モードを確認
+        const previewDiv = messageDiv.querySelector('.message-content-preview');
+        const rawDiv = messageDiv.querySelector('.message-content-raw');
+        const isPreview = previewDiv && !previewDiv.classList.contains('hidden');
+        
+        let textToCopy;
+        
+        if (isPreview && previewDiv) {
+          // プレビューモード: HTMLからテキストを抽出
+          // 一時的な要素を作成してテキストを取得
+          const tempDiv = document.createElement('div');
+          tempDiv.innerHTML = previewDiv.innerHTML;
+          
+          // 画像のaltテキストやリンクのテキストを保持
+          const images = tempDiv.querySelectorAll('img');
+          images.forEach(img => {
+            if (img.alt) {
+              img.replaceWith(document.createTextNode(`[画像: ${img.alt}]`));
+            } else {
+              img.replaceWith(document.createTextNode('[画像]'));
+            }
+          });
+          
+          // リンクをテキストに変換
+          const links = tempDiv.querySelectorAll('a');
+          links.forEach(link => {
+            const linkText = link.textContent.trim();
+            const href = link.getAttribute('href');
+            if (href && href !== '#') {
+              link.replaceWith(document.createTextNode(`${linkText} (${href})`));
+            } else {
+              link.replaceWith(document.createTextNode(linkText));
+            }
+          });
+          
+          textToCopy = tempDiv.textContent || tempDiv.innerText || '';
+        } else if (rawDiv) {
+          // マークダウンモード: 生のマークダウンをコピー
+          textToCopy = rawDiv.textContent || content || '';
+        } else {
+          // フォールバック: 元のコンテンツを使用
+          textToCopy = content || '';
+        }
+        
+        // クリップボードにコピー
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(textToCopy);
+        } else {
+          // フォールバック: 古いブラウザ対応
+          const textArea = document.createElement('textarea');
+          textArea.value = textToCopy;
+          textArea.style.position = 'fixed';
+          textArea.style.left = '-999999px';
+          document.body.appendChild(textArea);
+          textArea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textArea);
+        }
+        
+        // 成功通知を表示
+        showToast('✅ クリップボードにコピーしました', 'success');
+      } catch (error) {
+        console.error('Error copying to clipboard:', error);
+        // エラー通知を表示
+        showToast('❌ コピーに失敗しました', 'error');
+      }
+    }
+
+    // トースト通知を表示
+    function showToast(message, type = 'success') {
+      // 既存のトーストを削除
+      const existingToast = document.querySelector('.toast');
+      if (existingToast) {
+        existingToast.remove();
+      }
+      
+      // 新しいトーストを作成
+      const toast = document.createElement('div');
+      toast.className = `toast ${type}`;
+      toast.textContent = message;
+      document.body.appendChild(toast);
+      
+      // 2.5秒後に自動で非表示
+      setTimeout(() => {
+        toast.classList.add('hiding');
+        setTimeout(() => {
+          if (toast.parentNode) {
+            toast.parentNode.removeChild(toast);
+          }
+        }, 300);
+      }, 2500);
+    }
+  </script>
+</body>
+</html>
