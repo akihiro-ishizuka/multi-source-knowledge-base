@@ -4,6 +4,10 @@ node_modules/
 # 環境変数
 .env
 
+# ドキュメント・バックアップフォルダ
+docs/
+bk/
+
 # ログ
 *.log
 
