@@ -6,24 +6,26 @@
 
 ```
 .
-├── docs/                  # ドキュメントファイル
-│   ├── README.md
-│   └── release-notes-2025-09-17.md
+├── docs/                    # ドキュメントファイル（.gitignore対象）
+├── bk/                      # バックアップ・一時ファイル（.gitignore対象）
+├── scripts/                 # VBA管理スクリプト
+├── tools/                   # 開発支援ツール
+├── public/                  # Web UI用の静的ファイル
+│   ├── index.html           # 統合管理画面（バッチ管理・フォルダ管理・AIチャット）
+│   └── chat.html            # Knowledge Base Chat UI（旧版、非推奨）
 ├── download-article.js      # esa記事ダウンローダー
 ├── download-category.js     # 単一カテゴリダウンロード用スクリプト
 ├── download-batch.js        # 複数カテゴリ一括ダウンロード用スクリプト
 ├── download-web.js          # Webページ再帰的ダウンローダー
+├── download-git.js          # Gitリポジトリクローンスクリプト
 ├── batch-config.js          # バッチ設定ファイル
 ├── batch-ui-server.js       # バッチ管理UI用Webサーバー
 ├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
 ├── vector-search.js         # ベクトル検索エンジン
 ├── local-docs-search.js     # ローカルドキュメント検索
-├── vector-db.json           # ベクトルDB（自動生成）
-├── public/                  # Web UI用の静的ファイル
-│   ├── index.html           # 統合管理画面（バッチ管理・フォルダ管理・AIチャット）
-│   └── chat.html            # Knowledge Base Chat UI（旧版、非推奨）
+├── vector-db.sqlite         # ベクトルDB（SQLite形式、自動生成）
 ├── package.json
-├── env.example.txt        # 環境変数のサンプル
+├── env.example.txt          # 環境変数のサンプル
 └── README.md
 ```
 
@@ -109,7 +111,47 @@ node download-article.js --search "MCP"
 node download-article.js --search ""
 ```
 
-#### 5. Webページを再帰的にダウンロード
+#### 5. Gitリポジトリをクローン
+
+Gitリポジトリをクローンして`docs/`ディレクトリに保存します。
+
+```bash
+# 基本的な使用方法
+node download-git.js https://github.com/user/repo.git
+
+# ブランチ指定
+node download-git.js https://github.com/user/repo.git --branch develop
+
+# 出力先指定
+node download-git.js git@github.com:user/repo.git --output-dir docs/my-repo
+```
+
+**オプション:**
+
+- `--branch, -b <branch>`: ブランチ名（デフォルト: `main`）
+- `--output-dir, -o <dir>`: 出力ディレクトリ（デフォルト: `docs/<repo-name>`）
+
+**機能:**
+
+- HTTPS/SSH URL対応
+- 認証情報の自動設定（.envファイルから）
+- 既存ディレクトリの自動削除・更新
+- Shallow clone（`--depth 1`）で高速化
+
+**認証設定（プライベートリポジトリの場合）:**
+
+`.env`ファイルに以下を追加:
+
+```env
+# Personal Access Tokenを使用する場合
+GIT_TOKEN=your_personal_access_token
+
+# または、ユーザー名とパスワードを使用する場合
+GIT_USERNAME=your_username
+GIT_PASSWORD=your_password
+```
+
+#### 6. Webページを再帰的にダウンロード
 
 Webページを再帰的にダウンロードしてMarkdown形式で保存します。
 
@@ -135,7 +177,7 @@ node download-web.js https://example.com/docs --output-dir docs --max-depth 3 --
 - 既存ファイルの上書き防止
 - 相対URLを絶対URLに自動変換
 
-#### 6. 複数カテゴリを一括ダウンロード（バッチ機能）
+#### 7. 複数カテゴリを一括ダウンロード（バッチ機能）
 
 複数のカテゴリを同時にダウンロードする場合は、バッチ機能を使用します。
 
@@ -172,7 +214,7 @@ node download-batch.js custom-batch-1
 
 バッチ実行時は、各カテゴリが順次ダウンロードされ、進捗状況と結果が表示されます。
 
-#### 7. 統合管理画面（推奨）
+#### 8. 統合管理画面（推奨）
 
 バッチ管理、フォルダ管理、AIチャットを統合した管理画面が利用できます。
 
@@ -278,7 +320,7 @@ npm run dev
 
 - **埋め込み生成**: OpenAI APIの `text-embedding-3-small` モデルを使用
 - **テキスト制限**: 8000文字まで（超過分は切り詰め）
-- **ベクトルDB**: `vector-db.json` に永続化
+- **ベクトルDB**: `vector-db.sqlite` に永続化（SQLite形式）
 - **類似度計算**: コサイン類似度を使用
 - **ハイブリッド検索**: ベクトル検索（70%）+ キーワード検索（30%）のスコアを組み合わせ
 
@@ -412,7 +454,8 @@ CHAT_PORT=3001               # チャットサーバーのポート（デフォ�
 - **インデックス化**: 初回実行時または `forceReindex=true` で全ドキュメントをインデックス化
 - **増分更新**: 既存のベクトルDBがある場合、新規ファイルのみインデックス化
 - **フォルダ単位インデックス化**: 特定フォルダのみをインデックス化可能
-- **永続化**: `vector-db.json` に保存（JSON形式）
+- **永続化**: `vector-db.sqlite` に保存（SQLite形式）
+- **旧形式対応**: `vector-db.json`から自動マイグレーション
 
 #### 検索制限
 
@@ -445,6 +488,7 @@ Web UIからもインデックス化が可能です（フォルダ単位での�
 - ✅ カテゴリパス指定での一括ダウンロード
 - ✅ 検索クエリでの一括ダウンロード
 - ✅ **Webページの再帰的ダウンロード**（HTML→Markdown変換）
+- ✅ **Gitリポジトリのクローン**（ドキュメントソースとしてのGitリポジトリ対応）
 - ✅ **複数カテゴリの一括ダウンロード（バッチ機能）**
 - ✅ **統合管理画面によるバッチ設定の管理（追加・編集・実行）**
 - ✅ esaのカテゴリ階層と同じディレクトリ構造で保存
@@ -459,7 +503,7 @@ Web UIからもインデックス化が可能です（フォルダ単位での�
 - ✅ **esa API検索**: esa APIから最新記事を検索
 - ✅ **AIチャット**: OpenAI APIを使用した自然言語での質問応答
 - ✅ **ストリーミング**: リアルタイムで回答をストリーミング表示
-- ✅ **ベクトルDB**: 埋め込みベクトルを永続化して高速検索
+- ✅ **ベクトルDB**: 埋め込みベクトルを永続化（SQLite形式）して高速検索
 - ✅ **フォルダ管理**: フォルダ単位でのインデックス化・削除・選択
 - ✅ **統計情報**: ドキュメント数、カテゴリ数、ベクトルDBの状態を表示
 - ✅ **Markdownレンダリング**: コードハイライト、Mermaid図、PlantUML図対応
