@@ -28,45 +28,58 @@ function generateFolderName(batchName) {
 }
 
 // バッチ設定を取得
-const categories = batchConfigs[batchName];
+const batchConfig = batchConfigs[batchName];
 
-if (!categories || !Array.isArray(categories) || categories.length === 0) {
+if (!batchConfig) {
   console.error(`❌ エラー: バッチ設定 "${batchName}" が見つかりません`);
   console.error(`   利用可能なバッチ設定: ${Object.keys(batchConfigs).join(', ')}`);
   console.error(`\n   batch-config.js を確認してください`);
   process.exit(1);
 }
 
+// バッチタイプを判定
+const isEsaCategoryBatch = Array.isArray(batchConfig);
+const isWebBatch = typeof batchConfig === 'object' && batchConfig !== null && batchConfig.type === 'web';
+const isGitBatch = typeof batchConfig === 'object' && batchConfig !== null && batchConfig.type === 'git';
+
+if (!isEsaCategoryBatch && !isWebBatch && !isGitBatch) {
+  console.error(`❌ エラー: バッチ設定 "${batchName}" の形式が無効です`);
+  console.error(`   esaカテゴリバッチ（配列）、webバッチ（type: "web"）、gitバッチ（type: "git"）のいずれかである必要があります`);
+  process.exit(1);
+}
+
 // メイン処理
 async function main() {
-  // フォルダ名を生成（既存のフォルダがあればそれを使用）
-  const folderName = generateFolderName(batchName);
-  const outputDir = join('docs', folderName);
-  
-  console.log(`📦 バッチ "${batchName}" を実行します`);
-  console.log(`📁 出力先: ${outputDir}`);
-  console.log(`📋 ダウンロード対象: ${categories.length}個のカテゴリ\n`);
-
-  // 各カテゴリを順次ダウンロード
-  let successCount = 0;
-  let failCount = 0;
-
-  for (let i = 0; i < categories.length; i++) {
-    const categoryPath = categories[i];
-    const index = i + 1;
+  // Gitバッチの場合
+  if (isGitBatch) {
+    const { repository, branch, outputDir } = batchConfig;
     
-    console.log(`\n[${index}/${categories.length}] 📁 カテゴリをダウンロード中: ${categoryPath}`);
-    console.log('─'.repeat(60));
+    if (!repository) {
+      console.error(`❌ エラー: Gitバッチ "${batchName}" にリポジトリURLが指定されていません`);
+      process.exit(1);
+    }
+    
+    console.log(`📦 バッチ "${batchName}" を実行します（Gitリポジトリ）`);
+    console.log(`   リポジトリ: ${repository}`);
+    if (branch) {
+      console.log(`   ブランチ: ${branch}`);
+    }
+    if (outputDir) {
+      console.log(`   出力先: ${outputDir}`);
+    }
+    console.log('');
     
     try {
+      const args = ['download-git.js', repository];
+      if (branch) {
+        args.push('--branch', branch);
+      }
+      if (outputDir) {
+        args.push('--output-dir', outputDir);
+      }
+      
       await new Promise((resolve, reject) => {
-        const child = spawn('node', [
-          'download-article.js', 
-          '--category', 
-          categoryPath,
-          '--output-dir',
-          outputDir
-        ], {
+        const child = spawn('node', args, {
           stdio: 'inherit',
           shell: true,
           cwd: __dirname
@@ -74,36 +87,102 @@ async function main() {
 
         child.on('close', (code) => {
           if (code === 0) {
-            successCount++;
             resolve();
           } else {
-            failCount++;
-            console.error(`⚠️  カテゴリ "${categoryPath}" のダウンロードに失敗しました (終了コード: ${code})`);
-            resolve(); // エラーがあっても次のカテゴリに進む
+            reject(new Error(`Gitクローンに失敗しました (終了コード: ${code})`));
           }
         });
 
         child.on('error', (error) => {
-          failCount++;
-          console.error(`❌ エラー: ${error.message}`);
           reject(error);
         });
       });
+      
+      console.log('\n' + '='.repeat(60));
+      console.log(`✅ バッチ処理が完了しました`);
+      process.exit(0);
     } catch (error) {
-      failCount++;
-      console.error(`❌ 予期しないエラー: ${error.message}`);
+      console.error(`\n❌ エラー: ${error.message}`);
+      process.exit(1);
     }
+    return;
   }
+  
+  // esaカテゴリバッチの場合（既存の処理）
+  if (isEsaCategoryBatch) {
+    const categories = batchConfig;
+    const folderName = generateFolderName(batchName);
+    const outputDir = join('docs', folderName);
+    
+    console.log(`📦 バッチ "${batchName}" を実行します`);
+    console.log(`📁 出力先: ${outputDir}`);
+    console.log(`📋 ダウンロード対象: ${categories.length}個のカテゴリ\n`);
 
-  // 結果を表示
-  console.log('\n' + '='.repeat(60));
-  console.log(`✅ バッチ処理が完了しました`);
-  console.log(`   成功: ${successCount}個`);
-  console.log(`   失敗: ${failCount}個`);
-  console.log(`   合計: ${categories.length}個`);
-  console.log(`   出力先: ${outputDir}`);
+    // 各カテゴリを順次ダウンロード
+    let successCount = 0;
+    let failCount = 0;
 
-  process.exit(failCount > 0 ? 1 : 0);
+    for (let i = 0; i < categories.length; i++) {
+      const categoryPath = categories[i];
+      const index = i + 1;
+      
+      console.log(`\n[${index}/${categories.length}] 📁 カテゴリをダウンロード中: ${categoryPath}`);
+      console.log('─'.repeat(60));
+      
+      try {
+        await new Promise((resolve, reject) => {
+          const child = spawn('node', [
+            'download-article.js', 
+            '--category', 
+            categoryPath,
+            '--output-dir',
+            outputDir
+          ], {
+            stdio: 'inherit',
+            shell: true,
+            cwd: __dirname
+          });
+
+          child.on('close', (code) => {
+            if (code === 0) {
+              successCount++;
+              resolve();
+            } else {
+              failCount++;
+              console.error(`⚠️  カテゴリ "${categoryPath}" のダウンロードに失敗しました (終了コード: ${code})`);
+              resolve(); // エラーがあっても次のカテゴリに進む
+            }
+          });
+
+          child.on('error', (error) => {
+            failCount++;
+            console.error(`❌ エラー: ${error.message}`);
+            reject(error);
+          });
+        });
+      } catch (error) {
+        failCount++;
+        console.error(`❌ 予期しないエラー: ${error.message}`);
+      }
+    }
+
+    // 結果を表示
+    console.log('\n' + '='.repeat(60));
+    console.log(`✅ バッチ処理が完了しました`);
+    console.log(`   成功: ${successCount}個`);
+    console.log(`   失敗: ${failCount}個`);
+    console.log(`   合計: ${categories.length}個`);
+    console.log(`   出力先: ${outputDir}`);
+
+    process.exit(failCount > 0 ? 1 : 0);
+    return;
+  }
+  
+  // Webバッチの場合はbatch-ui-server.jsで処理されるため、ここではエラー
+  if (isWebBatch) {
+    console.error(`❌ エラー: Webバッチ "${batchName}" は batch-ui-server.js 経由で実行してください`);
+    process.exit(1);
+  }
 }
 
 main();

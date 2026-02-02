@@ -13,7 +13,7 @@ export const batchConfigs = {
     '議事録/設計効率化/三桜工業様定例'
   ],
   'チーム内定例': [
-    '議事録/設計効率化/チーム内定例',
+    '議事録/設計効率化',
     '設計効率化'
   ],
   'TS様・SUBARU様向け隙干渉チェックツール開発': [
@@ -45,5 +45,30 @@ export const batchConfigs = {
   '検図チェック自動化': [
     '設計効率化/三桜工業様/検図自動化',
     '議事録/設計効率化/三桜工業様定例'
-  ]
+  ],
+  'catia-flotherm-prep': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/catia-flotherm-prep",
+    'branch': "main",
+    'outputDir': "docs/catia-flotherm-prep"
+  },
+  '名古屋受託チーム×デジタル推進': [
+    '名古屋受託フロー',
+    '議事録/設計効率化/名古屋受託チーム×デジタル推進'
+  ],
+  '設計効率化メモ': [
+    '設計効率化/メモ'
+  ],
+  'CATIAマクロ自動生成': [
+    '設計効率化/トヨタ自動車様/CATIAマクロ自動生成'
+  ],
+  '休退職予測': [
+    '設計効率化/アビスト/休退職予測'
+  ],
+  'catia-macro-generator': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/catia-macro-generator",
+    'branch': "main",
+    'outputDir': "docs/catia-macro-generator"
+  }
 };

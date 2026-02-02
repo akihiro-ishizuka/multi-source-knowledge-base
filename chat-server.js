@@ -205,7 +205,14 @@ function buildContext(localResults, esaResults) {
       context += `ファイルパス: ${result.id || result.path}\n\n`;
       
       // 本文を全文表示（制限なし）
-      context += `${result.body}\n\n`;
+      const bodyText = result.body || '';
+      if (bodyText) {
+        context += `${bodyText}\n\n`;
+      } else {
+        // bodyが空の場合は警告を追加（デバッグ用）
+        console.warn(`⚠️  本文が空です: ${result.id || result.path}`);
+        context += `（注意: このドキュメントの本文を取得できませんでした）\n\n`;
+      }
       context += '---\n\n';
     }
   }
@@ -802,7 +809,7 @@ app.get('/api/batches/:name', async (req, res) => {
     const batchName = req.params.name;
     if (config[batchName]) {
       const batch = config[batchName];
-      // Web URLバッチの場合（オブジェクト形式）
+      // Web URLバッチまたはGitバッチの場合（オブジェクト形式）
       if (typeof batch === 'object' && batch !== null && !Array.isArray(batch)) {
         res.json({ name: batchName, ...batch });
       } else {
@@ -823,7 +830,16 @@ app.post('/api/batches', async (req, res) => {
     // デバッグ用ログ：リクエストボディ全体を出力
     console.log('バッチ保存リクエスト（全体）:', JSON.stringify(req.body, null, 2));
     
-    const { name, categories, type, url, outputDir, maxDepth, delay } = req.body;
+    // リクエストボディから値を取得
+    const name = req.body.name;
+    const categories = req.body.categories;
+    const type = req.body.type;
+    const url = req.body.url;
+    const repository = req.body.repository; // Gitバッチ用
+    const branch = req.body.branch; // Gitバッチ用
+    const outputDir = req.body.outputDir;
+    const maxDepth = req.body.maxDepth;
+    const delay = req.body.delay;
     
     // デバッグ用ログ
     console.log('バッチ保存リクエスト（分解後）:', { 
@@ -831,6 +847,9 @@ app.post('/api/batches', async (req, res) => {
       type, 
       typeType: typeof type,
       url, 
+      repository: repository || '(なし)',
+      repositoryType: typeof repository,
+      branch: branch || '(なし)',
       urlType: typeof url,
       urlLength: url ? url.length : 0,
       categories: categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'
@@ -843,16 +862,48 @@ app.post('/api/batches', async (req, res) => {
     const config = await loadConfig();
     
     // バッチタイプを判定
+    const normalizedType = type ? String(type).trim() : '';
     console.log('バッチタイプ判定:', { 
       type, 
       typeValue: type,
+      normalizedType: normalizedType,
+      typeIsGit: normalizedType === 'git',
       url: url ? 'あり' : 'なし',
+      repository: repository ? 'あり' : 'なし',
+      repositoryValue: repository,
       urlValue: url,
       categories: categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'
     });
     
-    // Web URLバッチの場合（typeが'web'を最優先でチェック）
-    if (type === 'web') {
+    // Gitバッチの場合（typeが'git'を最優先でチェック）
+    if (normalizedType === 'git') {
+      console.log('✅ Gitバッチの条件分岐に入りました');
+      const repoValue = repository;
+      console.log('Gitバッチ処理 - repository値:', repoValue, 'typeof:', typeof repoValue);
+      
+      if (!repoValue || typeof repoValue !== 'string') {
+        return res.status(400).json({ error: 'リポジトリURLが必要です' });
+      }
+      
+      const trimmedRepository = repoValue.trim();
+      if (!trimmedRepository) {
+        return res.status(400).json({ error: 'リポジトリURLが空です' });
+      }
+      
+      // outputDirが空文字列またはnullの場合はnullに変換
+      const finalOutputDir = (outputDir && typeof outputDir === 'string' && outputDir.trim() !== '') 
+        ? outputDir.trim() 
+        : null;
+      
+      config[name] = {
+        type: 'git',
+        repository: trimmedRepository,
+        branch: (branch && typeof branch === 'string' && branch.trim() !== '') ? branch.trim() : 'main',
+        outputDir: finalOutputDir
+      };
+      console.log('Gitバッチとして保存:', JSON.stringify(config[name], null, 2));
+    } else if (normalizedType === 'web') {
+      // Web URLバッチの場合
       const trimmedUrl = url ? String(url).trim() : '';
       if (!trimmedUrl) {
         return res.status(400).json({ error: 'URLが必要です' });
@@ -865,7 +916,7 @@ app.post('/api/batches', async (req, res) => {
         delay: delay || 1000
       };
       console.log('Web URLバッチとして保存:', config[name]);
-    } else if (type === 'esa' || (categories && Array.isArray(categories) && categories.length > 0)) {
+    } else if (normalizedType === 'esa' || (categories && Array.isArray(categories) && categories.length > 0)) {
       // esaカテゴリバッチの場合
       if (!categories || !Array.isArray(categories)) {
         return res.status(400).json({ error: 'バッチ名とカテゴリ配列が必要です' });
@@ -877,7 +928,7 @@ app.post('/api/batches', async (req, res) => {
       console.log('esaカテゴリバッチとして保存:', config[name]);
     } else {
       return res.status(400).json({ 
-        error: `無効なバッチタイプです。type: ${type || '未指定'}, url: ${url ? 'あり' : 'なし'}, categories: ${categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'}` 
+        error: `無効なバッチタイプです。type: ${type || '未指定'}, url: ${url ? 'あり' : 'なし'}, repository: ${repository ? 'あり' : 'なし'}, categories: ${categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'}` 
       });
     }
     
@@ -926,6 +977,59 @@ app.post('/api/batches/:name/run', async (req, res) => {
     const batch = config[batchName];
     
     console.log('バッチ実行リクエスト:', { batchName, batchType: typeof batch, isArray: Array.isArray(batch), batchTypeValue: batch?.type });
+    
+    // Gitバッチの場合
+    if (typeof batch === 'object' && batch !== null && !Array.isArray(batch) && batch.type === 'git') {
+      console.log('Gitバッチとして実行します');
+      // download-batch.jsを実行（Gitバッチの処理はdownload-batch.jsで行う）
+      const child = spawn('node', ['download-batch.js', batchName], {
+        cwd: __dirname,
+        shell: true
+      });
+
+      let output = '';
+      let errorOutput = '';
+
+      child.stdout.on('data', (data) => {
+        output += data.toString();
+      });
+
+      child.stderr.on('data', (data) => {
+        errorOutput += data.toString();
+      });
+
+      child.on('close', (code) => {
+        const fullOutput = output + errorOutput;
+        
+        // 出力先パスを抽出
+        let outputPath = null;
+        const patterns = [
+          /出力先:\s*(docs[\/\\][^\n\r]+)/,
+          /📁\s*出力先:\s*(docs[\/\\][^\n\r]+)/,
+        ];
+        
+        for (const pattern of patterns) {
+          const match = fullOutput.match(pattern);
+          if (match) {
+            outputPath = match[1].trim().replace(/\\/g, '/');
+            break;
+          }
+        }
+        
+        res.json({
+          success: code === 0,
+          exitCode: code,
+          output: fullOutput,
+          outputPath: outputPath
+        });
+      });
+
+      child.on('error', (error) => {
+        res.status(500).json({ error: error.message });
+      });
+      
+      return; // Gitバッチの処理が完了したので、ここで終了
+    }
     
     // Web URLバッチの場合
     if (typeof batch === 'object' && batch !== null && !Array.isArray(batch) && batch.type === 'web') {
@@ -1263,10 +1367,18 @@ app.get('/api/folders', async (req, res) => {
 
         // ベクトルDBからインデックス状態を確認
         const vectorDB = loadVectorDB();
-        const folderPrefix = entry.name + '/';
-        const indexedDocs = vectorDB.documents.filter(doc => 
-          doc.id.startsWith(folderPrefix)
-        );
+        const folderPrefix = entry.name ? entry.name + '/' : '';
+        const indexedDocs = (Array.isArray(vectorDB.documents) ? vectorDB.documents : []).filter(doc => {
+          try {
+            if (!doc || !doc.id || typeof doc.id !== 'string' || !folderPrefix) {
+              return false;
+            }
+            return doc.id.startsWith(folderPrefix);
+          } catch (error) {
+            console.warn('ドキュメントフィルタリングエラー:', error, { doc, folderPrefix, entryName: entry.name });
+            return false;
+          }
+        });
         const indexed = indexedDocs.length > 0;
         const indexedAt = indexedDocs.length > 0 
           ? indexedDocs[0].indexed_at 
@@ -1312,15 +1424,33 @@ app.post('/api/folders/:folderName/index', async (req, res) => {
     const folderName = req.params.folderName;
     const { forceReindex = false } = req.body;
 
+    if (!folderName) {
+      return res.status(400).json({ error: 'フォルダ名が必要です' });
+    }
+
     // folderNameだけを渡す（vector-search.js内でDOCS_DIRと結合される）
     const vectorDB = await indexDocumentsInFolder(folderName, forceReindex);
+    
+    // 安全にドキュメント数をカウント
+    const documents = Array.isArray(vectorDB.documents) ? vectorDB.documents : [];
+    const folderPrefix = folderName + '/';
+    const documentCount = documents.filter(doc => {
+      try {
+        // doc、doc.id、folderNameのすべてが存在することを確認
+        if (!doc || !doc.id || typeof doc.id !== 'string' || !folderName) {
+          return false;
+        }
+        return doc.id.startsWith(folderPrefix);
+      } catch (error) {
+        console.warn('ドキュメントフィルタリングエラー:', error, { doc, folderName });
+        return false;
+      }
+    }).length;
     
     res.json({
       success: true,
       folderName,
-      documentCount: vectorDB.documents.filter(doc => 
-        doc.id.startsWith(folderName + '/')
-      ).length,
+      documentCount,
       lastUpdated: vectorDB.lastUpdated,
       updatedCount: vectorDB.updatedCount || 0,
       skippedCount: vectorDB.skippedCount || 0,
@@ -1382,7 +1512,7 @@ app.get('/api/folders/:folderName/documents', async (req, res) => {
     
     // フォルダ内のドキュメントを取得
     const documents = vectorDB.documents
-      .filter(doc => doc.id.startsWith(folderPrefix))
+      .filter(doc => doc && doc.id && typeof doc.id === 'string' && doc.id.startsWith(folderPrefix))
       .map(doc => ({
         id: doc.id,
         title: doc.title,

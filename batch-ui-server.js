@@ -118,7 +118,7 @@ app.get('/api/batches/:name', async (req, res) => {
     const batchName = req.params.name;
     if (config[batchName]) {
       const batch = config[batchName];
-      // Web URLバッチの場合（オブジェクト形式）
+      // Web URLバッチまたはGitバッチの場合（オブジェクト形式）
       if (typeof batch === 'object' && batch !== null && !Array.isArray(batch)) {
         res.json({ name: batchName, ...batch });
       } else {
@@ -139,7 +139,16 @@ app.post('/api/batches', async (req, res) => {
     // デバッグ用ログ：リクエストボディ全体を出力
     console.log('バッチ保存リクエスト（全体）:', JSON.stringify(req.body, null, 2));
     
-    const { name, categories, type, url, outputDir, maxDepth, delay } = req.body;
+    // リクエストボディから値を取得（repositoryは直接req.bodyから取得）
+    const name = req.body.name;
+    const categories = req.body.categories;
+    const type = req.body.type;
+    const url = req.body.url;
+    const repository = req.body.repository; // 直接取得
+    const branch = req.body.branch;
+    const outputDir = req.body.outputDir;
+    const maxDepth = req.body.maxDepth;
+    const delay = req.body.delay;
     
     // デバッグ用ログ
     console.log('バッチ保存リクエスト（分解後）:', { 
@@ -147,9 +156,18 @@ app.post('/api/batches', async (req, res) => {
       type, 
       typeType: typeof type,
       url, 
+      repository: repository || '(なし)',
+      repositoryType: typeof repository,
+      repositoryValue: repository,
+      branch: branch || '(なし)',
+      branchValue: branch,
+      outputDir: outputDir || '(なし)',
+      outputDirValue: outputDir,
       urlType: typeof url,
       urlLength: url ? url.length : 0,
-      categories: categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'
+      categories: categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし',
+      reqBodyKeys: Object.keys(req.body),
+      reqBodyRepository: req.body.repository
     });
     
     if (!name) {
@@ -162,13 +180,52 @@ app.post('/api/batches', async (req, res) => {
     console.log('バッチタイプ判定:', { 
       type, 
       typeValue: type,
+      typeIsGit: type === 'git',
+      typeIsString: typeof type === 'string',
+      typeTrimmed: type ? String(type).trim() : '(なし)',
       url: url ? 'あり' : 'なし',
+      repository: repository ? 'あり' : 'なし',
+      repositoryValue: repository,
+      reqBodyRepository: req.body.repository,
       urlValue: url,
       categories: categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'
     });
     
-    // Web URLバッチの場合（typeが'web'を最優先でチェック）
-    if (type === 'web') {
+    // Gitバッチの場合（typeが'git'を最優先でチェック）
+    // typeを文字列として比較（念のためtrimも実行）
+    const normalizedType = type ? String(type).trim() : '';
+    console.log('normalizedType:', normalizedType, '=== "git":', normalizedType === 'git');
+    
+    if (normalizedType === 'git') {
+      console.log('✅ Gitバッチの条件分岐に入りました');
+      // Gitバッチの場合
+      // repositoryがreq.bodyに含まれているか確認（直接req.bodyから取得）
+      const repoValue = req.body.repository;
+      console.log('Gitバッチ処理 - repository値:', repoValue, 'typeof:', typeof repoValue);
+      console.log('req.body全体:', JSON.stringify(req.body, null, 2));
+      
+      if (!repoValue || typeof repoValue !== 'string') {
+        return res.status(400).json({ error: 'リポジトリURLが必要です' });
+      }
+      
+      const trimmedRepository = repoValue.trim();
+      if (!trimmedRepository) {
+        return res.status(400).json({ error: 'リポジトリURLが空です' });
+      }
+      
+      // outputDirが空文字列またはnullの場合はnullに変換
+      const finalOutputDir = (outputDir && typeof outputDir === 'string' && outputDir.trim() !== '') 
+        ? outputDir.trim() 
+        : null;
+      
+      config[name] = {
+        type: 'git',
+        repository: trimmedRepository,
+        branch: (branch && typeof branch === 'string' && branch.trim() !== '') ? branch.trim() : 'main',
+        outputDir: finalOutputDir
+      };
+      console.log('Gitバッチとして保存:', JSON.stringify(config[name], null, 2));
+    } else if (type === 'web') {
       const trimmedUrl = url ? String(url).trim() : '';
       if (!trimmedUrl) {
         return res.status(400).json({ error: 'URLが必要です' });
@@ -193,7 +250,7 @@ app.post('/api/batches', async (req, res) => {
       console.log('esaカテゴリバッチとして保存:', config[name]);
     } else {
       return res.status(400).json({ 
-        error: `無効なバッチタイプです。type: ${type || '未指定'}, url: ${url ? 'あり' : 'なし'}, categories: ${categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'}` 
+        error: `無効なバッチタイプです。type: ${type || '未指定'}, url: ${url ? 'あり' : 'なし'}, repository: ${repository ? 'あり' : 'なし'}, categories: ${categories ? (Array.isArray(categories) ? `配列(${categories.length}件)` : '配列ではない') : 'なし'}` 
       });
     }
     
@@ -250,7 +307,7 @@ app.post('/api/batches/:name/run', async (req, res) => {
       );
     }
 
-    // esaカテゴリバッチの場合
+    // Gitバッチまたはesaカテゴリバッチの場合
     // バッチ実行を開始（非同期）
     const child = spawn('node', ['download-batch.js', batchName], {
       cwd: __dirname,

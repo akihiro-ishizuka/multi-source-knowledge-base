@@ -147,6 +147,12 @@ async function saveVectorDB(data) {
   }
 }
 
+// 連続する空行を1つにまとめる
+function collapseEmptyLines(text) {
+  // 3つ以上の連続する改行を2つの改行（1空行）に置換
+  return text.replace(/\n{3,}/g, '\n\n');
+}
+
 // テキストを安全な長さに切り詰める（改行位置で区切る）
 function truncateText(text, maxLength) {
   if (text.length <= maxLength) {
@@ -329,7 +335,8 @@ export async function indexAllDocuments(forceReindex = false) {
       }
     }
 
-    const text = `${file.metadata.title || ''}\n${file.body}`.trim();
+    const bodyWithCollapsedLines = collapseEmptyLines(file.body.trim());
+    const text = `${file.metadata.title || ''}\n${bodyWithCollapsedLines}`.trim();
     if (text.length === 0) {
       skipped++;
       continue;
@@ -350,7 +357,8 @@ export async function indexAllDocuments(forceReindex = false) {
     const batchResults = await Promise.all(
       batch.map(async (file) => {
         try {
-          const text = `${file.metadata.title || ''}\n${file.body}`.trim();
+          const bodyWithCollapsedLines = collapseEmptyLines(file.body.trim());
+          const text = `${file.metadata.title || ''}\n${bodyWithCollapsedLines}`.trim();
           const embedding = await getEmbedding(text);
 
           return {
@@ -441,7 +449,7 @@ function cosineSimilarity(vecA, vecB) {
 }
 
 // ベクトル検索（SQLite実装）
-export async function vectorSearch(query, topK = 5, selectedFolders = []) {
+export async function vectorSearch(query, topK = 5, selectedFolders = [], bodyLimit = null) {
   const db = getDB();
   
   // フォルダフィルタリング用のWHERE句を構築
@@ -488,19 +496,59 @@ export async function vectorSearch(query, topK = 5, selectedFolders = []) {
   // 類似度でソート
   results.sort((a, b) => b.similarity - a.similarity);
   
-  return results.slice(0, topK);
+  // 本文を読み込む件数を決定（bodyLimitが指定されていない場合はtopKを使用）
+  const bodyReadLimit = bodyLimit !== null ? bodyLimit : topK;
+  
+  // 上位bodyReadLimit件の本文をファイルから読み込む
+  const topResults = results.slice(0, bodyReadLimit);
+  const resultsWithBody = await Promise.all(
+    topResults.map(async (result) => {
+      try {
+        const fullPath = path.join(DOCS_DIR, result.id);
+        const content = await fs.readFile(fullPath, 'utf-8');
+        const { metadata, body } = parseFrontMatter(content);
+        const bodyText = collapseEmptyLines(body.trim());
+        
+        // デバッグログ（必要に応じて有効化）
+        // console.log(`📄 ファイル読み込み成功: ${result.id}, 本文の長さ: ${bodyText.length}文字`);
+        
+        return {
+          ...result,
+          body: bodyText,
+          metadata: { ...result.metadata, ...metadata }, // ファイルから読み込んだメタデータで更新
+        };
+      } catch (error) {
+        // ファイルが読み込めない場合はbodyなしで返す
+        console.warn(`⚠️  ファイル読み込みエラー (${result.id}):`, error.message);
+        return {
+          ...result,
+          body: '',
+        };
+      }
+    })
+  );
+  
+  // 本文を読み込んだ結果と、読み込んでいない結果を結合
+  const resultsWithoutBody = results.slice(bodyReadLimit).map(result => ({
+    ...result,
+    body: '', // 本文は読み込まない
+  }));
+  
+  // 最終的にtopK件を返す（本文が読み込まれているもの優先）
+  return [...resultsWithBody, ...resultsWithoutBody].slice(0, topK);
 }
 
 // ハイブリッド検索（ベクトル70% + キーワード3%）
 export async function hybridSearch(query, topK = 5, selectedFolders = []) {
-  // ベクトル検索
-  const vectorResults = await vectorSearch(query, topK * 2, selectedFolders);
+  // ベクトル検索（topK * 2件取得し、その全ての本文を読み込む）
+  const vectorResults = await vectorSearch(query, topK * 2, selectedFolders, topK * 2);
   
   // キーワード検索
   const keywordResults = await searchLocalDocuments(query, topK * 2, selectedFolders);
 
-  // キーワード結果をマップに変換（スコアを正規化）
+  // キーワード結果をマップに変換（スコアを正規化、bodyも含める）
   const keywordMap = new Map();
+  const keywordBodyMap = new Map(); // bodyを保存
   const maxKeywordScore = keywordResults.length > 0 
     ? Math.max(...keywordResults.map(r => r.score || 0))
     : 1;
@@ -509,7 +557,12 @@ export async function hybridSearch(query, topK = 5, selectedFolders = []) {
     const normalizedScore = maxKeywordScore > 0 
       ? (result.score || 0) / maxKeywordScore 
       : 0;
-    keywordMap.set(result.id || result.path, normalizedScore);
+    const resultId = result.id || result.path;
+    keywordMap.set(resultId, normalizedScore);
+    // bodyが存在する場合は保存
+    if (result.body) {
+      keywordBodyMap.set(resultId, result.body);
+    }
   }
 
   // ハイブリッドスコアを計算
@@ -517,8 +570,15 @@ export async function hybridSearch(query, topK = 5, selectedFolders = []) {
     const keywordScore = keywordMap.get(result.id) || 0;
     const hybridScore = (result.similarity * 0.7) + (keywordScore * 0.03);
     
+    // bodyが存在しない場合、キーワード検索結果から取得を試みる
+    let body = result.body || '';
+    if (!body && keywordBodyMap.has(result.id)) {
+      body = keywordBodyMap.get(result.id);
+    }
+    
     return {
       ...result,
+      body: body, // bodyを確実に含める
       keywordScore,
       hybridScore,
       score: hybridScore * 100,
@@ -658,7 +718,8 @@ export async function indexDocumentsInFolder(folderPath, forceReindex = false) {
       }
     }
 
-    const text = `${file.metadata.title || ''}\n${file.body}`.trim();
+    const bodyWithCollapsedLines = collapseEmptyLines(file.body.trim());
+    const text = `${file.metadata.title || ''}\n${bodyWithCollapsedLines}`.trim();
     if (text.length === 0) {
       skipped++;
       continue;
@@ -708,7 +769,8 @@ export async function indexDocumentsInFolder(folderPath, forceReindex = false) {
     const batchResults = await Promise.all(
       batch.map(async ({ file, relativePath }) => {
         try {
-          const text = `${file.metadata.title || ''}\n${file.body}`.trim();
+          const bodyWithCollapsedLines = collapseEmptyLines(file.body.trim());
+          const text = `${file.metadata.title || ''}\n${bodyWithCollapsedLines}`.trim();
           const embedding = await getEmbedding(text);
 
           return {

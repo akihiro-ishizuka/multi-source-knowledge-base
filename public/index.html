@@ -1009,7 +1009,7 @@
           <!-- バッチタイプ選択を追加 -->
           <div class="form-group">
             <label>バッチタイプ</label>
-            <div style="display: flex; gap: 15px; margin-top: 8px;">
+            <div style="display: flex; gap: 15px; margin-top: 8px; flex-wrap: wrap;">
               <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="radio" name="batchType" value="esa" checked onchange="toggleBatchType()">
                 <span>📦 esaカテゴリ</span>
@@ -1017,6 +1017,10 @@
               <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="radio" name="batchType" value="web" onchange="toggleBatchType()">
                 <span>🌐 Web URL</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="radio" name="batchType" value="git" onchange="toggleBatchType()">
+                <span>🔧 Gitリポジトリ</span>
               </label>
             </div>
           </div>
@@ -1039,6 +1043,23 @@
             
             <label for="webMaxDepth" style="margin-top: 10px; display: block;">最大深度（オプション）</label>
             <input type="number" id="webMaxDepth" min="1" max="10" value="3" placeholder="3">
+          </div>
+          
+          <!-- Gitリポジトリ入力（デフォルト非表示） -->
+          <div class="form-group" id="gitRepositoryGroup" style="display: none;">
+            <label for="gitRepository">リポジトリURL</label>
+            <input type="text" id="gitRepository" placeholder="https://github.com/user/repo.git または git@github.com:user/repo.git">
+            <small style="color: #666; display: block; margin-top: 4px;">
+              プライベートリポジトリの場合: SSH URLを使用するか、.envファイルにGIT_TOKENを設定してください
+            </small>
+          </div>
+          
+          <div class="form-group" id="gitOptionsGroup" style="display: none;">
+            <label for="gitBranch">ブランチ（オプション）</label>
+            <input type="text" id="gitBranch" placeholder="main (デフォルト: main)">
+            
+            <label for="gitOutputDir" style="margin-top: 10px; display: block;">出力フォルダ（オプション）</label>
+            <input type="text" id="gitOutputDir" placeholder="docs/repo-name (未指定の場合はリポジトリ名から自動生成)">
           </div>
           
           <div class="form-actions">
@@ -1114,10 +1135,21 @@
         let displayText = '';
         let batchType = '📦';
         
-        if (typeof batch === 'object' && batch !== null && !Array.isArray(batch) && batch.type === 'web') {
-          // Web URLバッチ
-          displayText = batch.url || '(URLなし)';
-          batchType = '🌐';
+        if (typeof batch === 'object' && batch !== null && !Array.isArray(batch)) {
+          if (batch.type === 'web') {
+            // Web URLバッチ
+            displayText = batch.url || '(URLなし)';
+            batchType = '🌐';
+          } else if (batch.type === 'git') {
+            // Gitバッチ
+            displayText = batch.repository || '(リポジトリなし)';
+            if (batch.branch) {
+              displayText += ` (${batch.branch})`;
+            }
+            batchType = '🔧';
+          } else {
+            displayText = '(不明な形式)';
+          }
         } else if (Array.isArray(batch)) {
           // esaカテゴリバッチ
           displayText = batch.length > 0 
@@ -1159,21 +1191,39 @@
       const esaGroup = document.getElementById('esaCategoryGroup');
       const webUrlGroup = document.getElementById('webUrlGroup');
       const webOptionsGroup = document.getElementById('webOptionsGroup');
+      const gitRepositoryGroup = document.getElementById('gitRepositoryGroup');
+      const gitOptionsGroup = document.getElementById('gitOptionsGroup');
       const batchCategories = document.getElementById('batchCategories');
       const webUrl = document.getElementById('webUrl');
+      const gitRepository = document.getElementById('gitRepository');
       
       if (batchType === 'esa') {
         esaGroup.style.display = 'block';
         webUrlGroup.style.display = 'none';
         webOptionsGroup.style.display = 'none';
+        gitRepositoryGroup.style.display = 'none';
+        gitOptionsGroup.style.display = 'none';
         batchCategories.required = true;
         webUrl.required = false;
-      } else {
+        gitRepository.required = false;
+      } else if (batchType === 'web') {
         esaGroup.style.display = 'none';
         webUrlGroup.style.display = 'block';
         webOptionsGroup.style.display = 'block';
+        gitRepositoryGroup.style.display = 'none';
+        gitOptionsGroup.style.display = 'none';
         batchCategories.required = false;
         webUrl.required = true;
+        gitRepository.required = false;
+      } else if (batchType === 'git') {
+        esaGroup.style.display = 'none';
+        webUrlGroup.style.display = 'none';
+        webOptionsGroup.style.display = 'none';
+        gitRepositoryGroup.style.display = 'block';
+        gitOptionsGroup.style.display = 'block';
+        batchCategories.required = false;
+        webUrl.required = false;
+        gitRepository.required = true;
       }
     }
 
@@ -1199,6 +1249,13 @@
           document.getElementById('webUrl').value = batch.url || '';
           document.getElementById('webOutputDir').value = batch.outputDir || 'docs';
           document.getElementById('webMaxDepth').value = batch.maxDepth || 3;
+        } else if (batch.type === 'git' || (typeof batch === 'object' && batch.repository)) {
+          // Gitバッチ
+          document.querySelector('input[name="batchType"][value="git"]').checked = true;
+          toggleBatchType();
+          document.getElementById('gitRepository').value = batch.repository || '';
+          document.getElementById('gitBranch').value = batch.branch || 'main';
+          document.getElementById('gitOutputDir').value = batch.outputDir || '';
         } else {
           // esaカテゴリバッチ
           document.querySelector('input[name="batchType"][value="esa"]').checked = true;
@@ -1258,7 +1315,7 @@
           } else {
             alert('エラー: ' + result.error);
           }
-        } else {
+        } else if (batchType === 'web') {
           // Web URL処理
           const url = document.getElementById('webUrl').value.trim();
           if (!url) {
@@ -1282,6 +1339,44 @@
           };
           
           console.log('Web URLバッチ保存リクエスト:', requestBody);
+          
+          const response = await fetch('/api/batches', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestBody)
+          });
+
+          const result = await response.json();
+          
+          if (response.ok) {
+            closeBatchModal();
+            loadBatches();
+          } else {
+            alert('エラー: ' + result.error);
+          }
+        } else if (batchType === 'git') {
+          // Gitリポジトリ処理
+          const repository = document.getElementById('gitRepository').value.trim();
+          if (!repository) {
+            alert('リポジトリURLを入力してください');
+            return;
+          }
+
+          if (editingBatchName && editingBatchName !== name) {
+            await fetch(`/api/batches/${encodeURIComponent(editingBatchName)}`, {
+              method: 'DELETE'
+            });
+          }
+
+          const requestBody = {
+            name,
+            type: 'git',
+            repository: repository,
+            branch: document.getElementById('gitBranch').value.trim() || 'main',
+            outputDir: document.getElementById('gitOutputDir').value.trim() || null
+          };
+          
+          console.log('Gitバッチ保存リクエスト:', requestBody);
           
           const response = await fetch('/api/batches', {
             method: 'POST',
