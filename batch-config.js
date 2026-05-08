@@ -32,7 +32,7 @@ export const batchConfigs = {
     'type': "web",
     'url': "http://catiadoc.free.fr/online/interfaces/CAAHomeIdx.htm",
     'outputDir': "docs/catiadoc",
-    'maxDepth': 5,
+    'maxDepth': 10,
     'delay': 1000
   },
   'C#ATIA': {
@@ -70,5 +70,30 @@ export const batchConfigs = {
     'repository': "https://github.com/abist-co-ltd/catia-macro-generator",
     'branch': "main",
     'outputDir': "docs/catia-macro-generator"
+  },
+  'bellows-design-automation-tool_refactor_structure': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/bellows-design-automation-tool",
+    'branch': "refactor/structure",
+    'outputDir': "docs/bellows-design-automation-tool_refactor_structure"
+  },
+  '検図自動化フェーズ2': [
+    '設計効率化/三桜工業様/検図自動化/フェーズ2'
+  ],
+  'TS様・TMEJ様・打点配分ツール改修': [
+    '設計効率化/トヨタシステムズ様/TMEJ様/打点配分ツール改修',
+    '議事録/設計効率化/TS様・TMEJ様案件定例/打点配分ツール改修'
+  ],
+  'catia-macro-pipeline': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/catia-macro-pipeline",
+    'branch': "main",
+    'outputDir': "docs/catia-macro-pipeline"
+  },
+  'catia-jabara-design-automation': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/catia-jabara-design-automation",
+    'branch': "main",
+    'outputDir': "catia-jabara-design-automation"
   }
 };

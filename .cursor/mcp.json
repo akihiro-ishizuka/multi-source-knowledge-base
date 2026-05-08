@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "esa": {
+      "command": "node",
+      "args": [
+        ".cursor/run-esa-mcp.js"
+      ]
+    },
+    "markitdown": {
+      "command": "py",
+      "args": [".cursor/markitdown_mcp_with_env.py"]
+    }
+  }
+}

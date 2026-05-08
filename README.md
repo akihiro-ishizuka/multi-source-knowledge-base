@@ -6,6 +6,9 @@
 
 ```
 .
+├── .cursor/
+│   ├── mcp.json             # Cursor MCP設定（esa MCPサーバー）
+│   └── run-esa-mcp.js       # .envのESA_ACCESS_TOKENを読んでesa MCPを起動するラッパー
 ├── docs/                    # ドキュメントファイル（.gitignore対象）
 ├── bk/                      # バックアップ・一時ファイル（.gitignore対象）
 ├── scripts/                 # VBA管理スクリプト
@@ -61,6 +64,14 @@ OPENAI_API_KEY=your-openai-key
   - 取得方法: https://your-team.esa.io/user/applications
 - `OPENAI_API_KEY`: OpenAI APIキー（AI Chat機能を使用する場合に必須）
   - 取得方法: https://platform.openai.com/api-keys
+
+### Cursor での esa MCP（任意）
+
+このリポジトリには [esa 公式のローカル MCP サーバー](https://github.com/esaio/esa-mcp-server) 用の設定が含まれています。Cursor の AI から esa の記事検索・作成・更新などが可能になります。
+
+- **設定**: [.cursor/mcp.json](.cursor/mcp.json) が [.cursor/run-esa-mcp.js](.cursor/run-esa-mcp.js) を起動し、そのラッパーが **プロジェクトルートの `.env` の `ESA_ACCESS_TOKEN`** を読み込んで esa MCP サーバーに渡します。別途環境変数を設定する必要はありません。
+- **前提**: Node.js と npm がインストール済みで、`npx` が利用できること。`.env` に `ESA_ACCESS_TOKEN` が設定されていること（上記「環境変数の設定」と同じ）。
+- 設定変更後は Cursor の再起動が必要な場合があります。
 
 ## 使い方
 
