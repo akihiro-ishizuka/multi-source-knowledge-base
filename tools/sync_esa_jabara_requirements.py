@@ -38,7 +38,7 @@ TARGETS: dict[int, tuple[Path, str]] = {
         "フォルダ再構成: 要件一覧を次期版（suggestion_core/pattern_editor/catia extractor）中心に刷新",
     ),
     4135: (
-        REQ / "追加要件定義書.md",  # 索引化された旧パス stub（全文は アーカイブ/追加要件定義書_積層版.md）
+        REQ / "（移行済み）追加要件定義書.md",  # 索引化された旧パス stub（全文は アーカイブ/追加要件定義書_積層版.md）
         "フォルダ再構成: 本文を 02_機能要件 への索引へ短縮（全文は積層版アーカイブへ）",
     ),
 }
