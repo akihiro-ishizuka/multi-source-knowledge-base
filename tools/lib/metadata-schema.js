@@ -70,6 +70,59 @@ export function toPosixPath(p) {
   return String(p ?? '').replace(/\\/g, '/');
 }
 
+/** download-batch.js の generateFolderName と同一ロジック */
+function safeBatchName(name) {
+  return String(name)
+    .replace(/[<>:"/\\|?*]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function withDocsPrefix(dir) {
+  const normalized = toPosixPath(dir).replace(/\/$/, '');
+  return normalized === 'docs' || normalized.startsWith('docs/') ? normalized : `docs/${normalized}`;
+}
+
+/**
+ * batch-config.js の各バッチが書き込む出力先ディレクトリ（"docs/xxx"）を解決する。
+ * download-batch.js / download-git.js の出力先解決と同じ規則に合わせている。
+ * @returns {Array<{name: string, type: 'esa'|'web'|'git', dir: string}>}
+ */
+export function resolveBatchOutputDirs(batchConfigs = {}) {
+  const results = [];
+  for (const [name, cfg] of Object.entries(batchConfigs)) {
+    if (Array.isArray(cfg)) {
+      results.push({ name, type: 'esa', dir: `docs/${safeBatchName(name)}` });
+    } else if (cfg && typeof cfg === 'object' && cfg.type === 'web') {
+      results.push({ name, type: 'web', dir: withDocsPrefix(cfg.outputDir || safeBatchName(name)) });
+    } else if (cfg && typeof cfg === 'object' && cfg.type === 'git') {
+      results.push({
+        name,
+        type: 'git',
+        dir: cfg.outputDir ? withDocsPrefix(cfg.outputDir) : `docs/${extractRepoName(cfg.repository || '')}`,
+      });
+    }
+  }
+  return results;
+}
+
+/**
+ * git バッチの出力先ディレクトリ一覧（"docs/xxx"）。
+ * この配下のファイルは git クローンで置き換わるため Markdown を書き換えない。
+ */
+export function resolveGitOutputDirs(batchConfigs = {}) {
+  return [...new Set(resolveBatchOutputDirs(batchConfigs).filter((b) => b.type === 'git').map((b) => b.dir))];
+}
+
+function extractRepoName(repository) {
+  const cleaned = toPosixPath(repository).replace(/\.git$/, '').replace(/\/$/, '');
+  const parts = cleaned.split('/').filter(Boolean);
+  const last = parts[parts.length - 1] || 'repository';
+  // SSH 形式（git@github.com:user/repo）の user:repo 部分を落とす
+  return last.includes(':') ? last.split(':').pop() : last;
+}
+
 /** docs/ からの相対パスが参照コーパスかどうか */
 export function isReferenceCorpus(relativePath) {
   const p = toPosixPath(relativePath);

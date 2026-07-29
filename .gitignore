@@ -20,6 +20,9 @@ docs/knowledge/*
 !docs/knowledge/curated/
 !docs/knowledge/curated/**
 
+# 生成レポート（backfill / verify-integrity / 同期結果）
+reports/
+
 # ログ
 *.log
 
