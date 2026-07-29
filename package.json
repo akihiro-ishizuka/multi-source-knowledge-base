@@ -16,7 +16,7 @@
     "chat": "node chat-server.js",
     "index": "node -e \"import('./vector-search.js').then(m => m.indexAllDocuments(true))\"",
     "dev": "concurrently \"npm run ui\" \"npm run chat\"",
-    "test": "node --test test/"
+    "test": "node --test \"test/**/*.test.js\""
   },
   "keywords": [
     "esa",
