@@ -25,6 +25,7 @@ export const SYNC_ACTIONS = [
   'adopt', // 既存ファイルだが記録が無い。記録だけ作る
   'unknown_local', // ローカル編集の有無を判断できない
   'missing', // 取得元に見つからない
+  'orphan', // 取得元でカテゴリが変わり、旧パスのファイルが取り残された
   'error', // 取得・保存に失敗
 ];
 
@@ -39,6 +40,8 @@ const ACTION_BUCKET = {
   unknown_local: 'skipped',
   conflict: 'conflict',
   missing: 'missing',
+  // 旧パスの取り残しも「その場所には取得元の文書が無い」ため missing に数える
+  orphan: 'missing',
   error: 'error',
 };
 

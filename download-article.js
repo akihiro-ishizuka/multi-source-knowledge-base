@@ -407,9 +407,17 @@ const MISSING_THRESHOLD = Number(process.env.KB_MISSING_THRESHOLD) || 3;
  * それも失敗した場合にのみ sync_status: source_missing にする。
  * 業務状態 status（deprecated 等）は変更しない。
  */
-async function detectMissingPosts({ summary, seenPostNumbers, outputDir, categoryPath }) {
+async function detectMissingPosts({
+  summary,
+  seenPostNumbers,
+  expectedPaths,
+  outputDir,
+  categoryPath,
+  pruneOrphans = false
+}) {
   const db = getSyncState();
   if (!db) return;
+  summary.orphans = summary.orphans || [];
 
   const pathPrefix = docsRelativePath(path.join(__dirname, outputDir), DOCS_DIR) ?? '';
   let tracked;
@@ -425,6 +433,35 @@ async function detectMissingPosts({ summary, seenPostNumbers, outputDir, categor
   }
 
   for (const row of tracked) {
+    // --- 取得元にはあるが、保存先パスが変わった（カテゴリ移動・リネーム）---
+    //
+    // 一覧に post_number があるだけでは「その場所のファイルが正しい」ことにならない。
+    // 旧パスのファイルは取り残され、古い内容のまま検索に出てしまう。
+    if (row.post_number && expectedPaths.has(row.post_number)) {
+      const expected = expectedPaths.get(row.post_number);
+      if (expected && row.path !== expected) {
+        recordSyncResult(summary, {
+          path: row.path,
+          postNumber: row.post_number,
+          action: 'orphan',
+          reason: `取得元でカテゴリが変わり、現在の保存先は ${expected} です。この旧パスのファイルは取り残しです`,
+          expectedPath: expected
+        });
+        summary.orphans.push({ path: row.path, postNumber: row.post_number, expectedPath: expected });
+
+        if (pruneOrphans) {
+          try {
+            await fs.rm(path.join(DOCS_DIR, row.path), { force: true });
+            db.deleteDocument(row.path);
+            console.log(`🗑️  取り残しを削除しました: ${row.path}`);
+          } catch (error) {
+            console.error(`⚠️  取り残しの削除に失敗しました (${row.path}): ${error.message}`);
+          }
+        }
+        continue;
+      }
+    }
+
     if (!row.post_number || seenPostNumbers.has(row.post_number)) {
       if (row.missing_count > 0) db.clearMissing(row.path);
       continue;
@@ -526,7 +563,9 @@ async function main() {
   // 差分同期のオプション
   const syncOptions = {
     force: args.includes('--force'),
-    dryRun: args.includes('--dry-run')
+    dryRun: args.includes('--dry-run'),
+    // 取得元でカテゴリが変わり旧パスに取り残されたファイルを削除する
+    pruneOrphans: args.includes('--prune-orphans')
   };
   if (syncOptions.dryRun) {
     console.log('🔎 dry-run: ファイルにも DB にも書き込みません\n');
@@ -620,11 +659,20 @@ async function main() {
 
       // 一覧に無くなった文書の扱い（設計原則5: 一覧不在だけでは欠落にしない）
       if (!syncOptions.dryRun) {
+        // 各記事の「現在あるべき保存先」を作る。旧パスの取り残し検出に使う
+        const expectedPaths = new Map();
+        for (const post of allPosts) {
+          const rel = docsRelativePath(resolvePostPath(post, outputDir).filePath, DOCS_DIR);
+          if (rel) expectedPaths.set(post.number, rel);
+        }
+
         await detectMissingPosts({
           summary,
           seenPostNumbers: new Set(allPosts.map((p) => p.number)),
+          expectedPaths,
           outputDir,
-          categoryPath
+          categoryPath,
+          pruneOrphans: syncOptions.pruneOrphans
         });
       }
 

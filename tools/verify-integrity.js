@@ -31,6 +31,7 @@ import { hashBody, parseFrontmatter } from './lib/frontmatter.js';
 import { isReferenceCorpus, toPosixPath } from './lib/metadata-schema.js';
 import { openSyncState, DEFAULT_DB_PATH } from './lib/sync-state.js';
 import { collectMarkdownFiles } from './backfill-metadata.js';
+import { sanitizeCategoryPath, sanitizeFileName } from '../download-article.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -70,10 +71,14 @@ export async function runVerify(options = {}) {
     untracked: 0,
     remoteUpdated: 0,
     notInListing: 0,
+    orphans: 0,
+    orphansUndecidable: 0,
     errors: 0,
   };
 
   let sourceComparison = null;
+  let orphanCandidates = [];
+  const pruned = [];
 
   try {
     const tracked = db.listDocuments();
@@ -184,6 +189,64 @@ export async function runVerify(options = {}) {
       });
     }
 
+    // --- リネーム・カテゴリ移動による取り残しの検出 ---
+    orphanCandidates = findOrphanCandidates(tracked, (relativePath) => {
+      try {
+        return fs.readFileSync(path.join(docsDir, relativePath), 'utf8');
+      } catch {
+        return null;
+      }
+    });
+    // 取得元に聞けるなら推測ではなく事実で確定させる
+    if (options.checkSource === 'esa' && orphanCandidates.length > 0) {
+      const fetchPost = options.fetchEsaPost || fetchEsaPost;
+      await resolveOrphansWithSource(orphanCandidates, fetchPost);
+    }
+
+    totals.orphans = orphanCandidates.reduce((n, c) => n + c.orphans.length, 0);
+    totals.orphansUndecidable = orphanCandidates.filter((c) => !c.keeper).length;
+
+    for (const candidate of orphanCandidates) {
+      for (const orphanPath of candidate.orphans) {
+        findings.push({
+          type: 'orphan',
+          path: orphanPath,
+          post_number: candidate.post_number,
+          keeper: candidate.keeper,
+          sameContent: candidate.sameContent,
+          note:
+            `同じ記事 #${candidate.post_number} が ${candidate.root} 配下の複数パスにあります。` +
+            `現行は ${candidate.keeper} とみなしました` +
+            (candidate.sameContent ? '（本文は同一）' : '（本文が異なり、この旧パスは古い版です）'),
+        });
+      }
+      if (!candidate.keeper) {
+        findings.push({
+          type: 'orphan_undecidable',
+          path: candidate.files.map((f) => f.path).join(' | '),
+          post_number: candidate.post_number,
+          note: candidate.reason,
+        });
+      }
+    }
+
+    // --- 取り残しの削除（明示指定時のみ）---
+    if (options.pruneOrphans) {
+      for (const candidate of orphanCandidates) {
+        for (const orphanPath of candidate.orphans) {
+          try {
+            fs.rmSync(path.join(docsDir, orphanPath), { force: true });
+            db.deleteDocument(orphanPath);
+            pruned.push(orphanPath);
+            console.log(`🗑️  取り残しを削除しました: ${orphanPath}`);
+          } catch (error) {
+            totals.errors++;
+            findings.push({ type: 'error', path: orphanPath, note: `削除に失敗: ${error.message}` });
+          }
+        }
+      }
+    }
+
     // --- 取得元更新の検知（任意・ネットワーク） ---
     if (options.checkSource === 'esa') {
       const listing = options.fetchEsaListing
@@ -219,11 +282,140 @@ export async function runVerify(options = {}) {
     totals,
     countsByType: countBy(findings, 'type'),
     sourceComparison,
+    orphanCandidates,
+    pruned,
     findings,
   };
 
   report.reportPath = writeReport(report, options.reportDir || path.join(ROOT, 'reports', 'verify'), startedAt);
   return report;
+}
+
+/**
+ * 同じ記事が同一バッチ出力先の複数パスに存在する状態を検出する。
+ *
+ * esa でカテゴリ名を変更したり記事を移動すると、新しいパスに保存される一方で
+ * 旧パスのファイルが残る。同期は post_number が一覧にあることしか見ないため、
+ * 旧パスを「存在する」と判定してしまい、古い内容が残り続ける。
+ *
+ * ここでは「同一バッチ出力先の中に、同じ post_number のファイルが複数ある」ものを
+ * 候補として挙げる。どれが現行かは updated_at（新しい方）で判断し、
+ * 判断できない場合は keeper を null にして人間の確認に回す。
+ *
+ * @param {Array} tracked  DB の行
+ * @param {(p: string) => (string|null)} readFile  本文取得（テスト差し替え用）
+ */
+export function findOrphanCandidates(tracked, readFile) {
+  // バッチ出力先 → post_number → 行 の二段で束ねる
+  const groups = new Map();
+  for (const row of tracked) {
+    if (!row.post_number) continue;
+    const root = String(row.path).split('/')[0];
+    if (!groups.has(root)) groups.set(root, new Map());
+    const byPost = groups.get(root);
+    if (!byPost.has(row.post_number)) byPost.set(row.post_number, []);
+    byPost.get(row.post_number).push(row);
+  }
+
+  const candidates = [];
+  for (const [root, byPost] of groups) {
+    for (const [postNumber, rows] of byPost) {
+      if (rows.length < 2) continue;
+
+      const detailed = rows.map((row) => {
+        const content = readFile(row.path);
+        const data = content === null ? {} : parseFrontmatter(content).data;
+        return {
+          path: row.path,
+          updated_at: typeof data.updated_at === 'string' ? data.updated_at : null,
+          category: typeof data.category === 'string' ? data.category : null,
+          downloaded_at: row.downloaded_at || null,
+          bodyHash: content === null ? null : hashBody(content),
+          exists: content !== null,
+        };
+      });
+
+      // 現行として残すもの: updated_at が最新 → 同点なら downloaded_at が最新
+      const sorted = [...detailed].sort((a, b) => {
+        const byUpdated = String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+        if (byUpdated !== 0) return byUpdated;
+        return String(b.downloaded_at || '').localeCompare(String(a.downloaded_at || ''));
+      });
+
+      const top = sorted[0];
+      const allTied = sorted.every(
+        (d) => d.updated_at === top.updated_at && d.downloaded_at === top.downloaded_at
+      );
+      // 決め手が無い（全て同着）場合は人間の確認に回す
+      const keeper = allTied ? null : top.path;
+
+      candidates.push({
+        post_number: Number(postNumber),
+        root,
+        keeper,
+        sameContent: new Set(detailed.map((d) => d.bodyHash)).size === 1,
+        files: detailed,
+        orphans: keeper ? detailed.filter((d) => d.path !== keeper).map((d) => d.path) : [],
+        reason: keeper
+          ? 'updated_at / downloaded_at が新しいものを現行とみなしました'
+          : '全て同着で現行を機械判断できません。取得元を確認してください',
+      });
+    }
+  }
+
+  return candidates.sort((a, b) => a.root.localeCompare(b.root) || a.post_number - b.post_number);
+}
+
+/**
+ * 取得元に現在のカテゴリを問い合わせて、どのパスが現行かを確定させる。
+ *
+ * ローカルの updated_at / downloaded_at だけでは決まらない（同着になる）ことが多い。
+ * esa は記事ごとに現在の category を返すので、そこから保存先パスを再計算すれば
+ * 「どれが現行でどれが取り残しか」を推測ではなく事実として決められる。
+ *
+ * @param {Array} candidates findOrphanCandidates の結果
+ * @param {(postNumber:number)=>Promise<{name:string,category:string}|null>} fetchPost
+ */
+export async function resolveOrphansWithSource(candidates, fetchPost) {
+  for (const candidate of candidates) {
+    let post;
+    try {
+      post = await fetchPost(candidate.post_number);
+    } catch (error) {
+      candidate.reason = `取得元への問い合わせに失敗したため判断を保留します: ${error.message}`;
+      candidate.keeper = null;
+      candidate.orphans = [];
+      continue;
+    }
+
+    if (!post) {
+      // 取得元に無い＝削除された可能性。ここでは消さず保留する（設計原則5）
+      candidate.reason = '取得元に記事が見つかりません。削除候補ですがここでは判断しません';
+      candidate.keeper = null;
+      candidate.orphans = [];
+      continue;
+    }
+
+    const categoryDir = sanitizeCategoryPath(post.category || '');
+    const fileName = sanitizeFileName(post.name || `post-${candidate.post_number}`);
+    const expected = [candidate.root, categoryDir, `${fileName}.md`].filter(Boolean).join('/');
+
+    const known = candidate.files.map((f) => f.path);
+    if (known.includes(expected)) {
+      candidate.keeper = expected;
+      candidate.orphans = known.filter((p) => p !== expected);
+      candidate.reason = '取得元の現在のカテゴリから保存先を再計算して確定しました';
+    } else {
+      // どのパスとも一致しない＝いずれも旧パス。消すと現行が無くなるので保留する
+      candidate.keeper = null;
+      candidate.orphans = [];
+      candidate.reason =
+        `取得元の現在の保存先は ${expected} で、ローカルのどのパスとも一致しません。` +
+        '再同期してから削除してください';
+    }
+    candidate.expectedPath = expected;
+  }
+  return candidates;
 }
 
 /**
@@ -258,8 +450,16 @@ export function compareSourceUpdates(tracked, listing) {
       continue;
     }
 
+    // backfill が作った記録は frontmatter 由来で日付のみ（YYYY-MM-DD）。
+    // 取得元の完全な時刻と比べると必ず「新しい」と出てしまうため、
+    // 記録側が日付のみのときは日付同士で比べる。
+    const recordedIsDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(row.source_updated_at).trim());
+    const remoteValue = recordedIsDateOnly
+      ? String(remote.updated_at).slice(0, 10)
+      : remote.updated_at;
+
     const recorded = Date.parse(row.source_updated_at);
-    const current = Date.parse(remote.updated_at);
+    const current = Date.parse(remoteValue);
     if (Number.isNaN(recorded) || Number.isNaN(current)) {
       unknown.push({ path: row.path, post_number: row.post_number, remoteUpdatedAt: remote.updated_at });
     } else if (current > recorded) {
@@ -311,6 +511,31 @@ async function fetchEsaListing() {
   return listing;
 }
 
+/**
+ * esa の記事1件を取得して現在の名前とカテゴリを返す。
+ * 404 は「取得元に無い」を意味するので null を返す（例外にしない）。
+ */
+async function fetchEsaPost(postNumber) {
+  const team = process.env.ESA_TEAM_NAME;
+  const token = process.env.ESA_ACCESS_TOKEN;
+  if (!team || !token) {
+    throw new Error('ESA_TEAM_NAME / ESA_ACCESS_TOKEN が未設定です');
+  }
+
+  const { default: fetch } = await import('node-fetch');
+  const response = await fetch(`https://api.esa.io/v1/teams/${team}/posts/${postNumber}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`esa 記事 #${postNumber} の取得に失敗: ${response.status} ${response.statusText}`);
+  }
+
+  const post = await response.json();
+  return { name: post.name, category: post.category };
+}
+
 function countBy(items, key) {
   const counts = {};
   for (const item of items) {
@@ -341,6 +566,7 @@ function parseArgs(argv) {
     else if (arg === '--db') options.dbPath = argv[++i];
     else if (arg === '--report-dir') options.reportDir = argv[++i];
     else if (arg === '--include-reference') options.includeReferenceCorpus = true;
+    else if (arg === '--prune-orphans') options.pruneOrphans = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else {
       console.error(`❌ 不明なオプション: ${arg}`);
@@ -360,6 +586,8 @@ function printUsage() {
   --no-update            検査のみ行い sync_status を書き換えない
   --check-source esa     esa の記事一覧と updated_at を比較する（要 .env）
   --include-reference    参照コーパスも untracked 判定に含める
+  --prune-orphans        リネーム・カテゴリ移動で取り残された旧パスのファイルを削除する
+                         （既定は検出のみ。削除前に一覧を確認してください）
   --docs-dir <dir>       走査対象（既定 docs）
   --db <path>            sync-state DB（既定 ${DEFAULT_DB_PATH}）
   --report-dir <dir>     レポート出力先（既定 reports/verify）
@@ -378,6 +606,8 @@ function printSummary(report) {
   if (t.manualEdited > 0) console.log(`   ℹ️  手書き文書の変更: ${t.manualEdited}件（同期対象外）`);
   if (t.missingLocal > 0) console.log(`   ⚠️  ローカルに無い: ${t.missingLocal}件`);
   if (t.untracked > 0) console.log(`   ℹ️  DB に無い: ${t.untracked}件`);
+  if (t.orphans > 0) console.log(`   ⚠️  リネーム・移動による取り残し: ${t.orphans}件`);
+  if (t.orphansUndecidable > 0) console.log(`   ⚠️  現行を機械判断できない重複: ${t.orphansUndecidable}件`);
   if (report.checkSource) {
     console.log(`   取得元更新: ${t.remoteUpdated}件 / 一覧不在（候補）: ${t.notInListing}件`);
   }
