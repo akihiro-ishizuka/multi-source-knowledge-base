@@ -180,8 +180,14 @@ export function indexDocument(db, { row, content, canonicalPath, chunkOptions })
     return { path: row.path, action: 'unchanged', chunks: 0 };
   }
 
+  // タイトルは呼び出し側が渡したものを優先する。
+  // B32doc は frontmatter に title を持たず（実タイトルは Summary Keys にある）、
+  // ここで frontmatter だけを見るとファイル名になってしまう。
   const fm = parseFrontmatter(content).data;
-  const title = typeof fm.title === 'string' ? fm.title : path.basename(row.path, '.md');
+  const title =
+    (typeof row.title === 'string' && row.title) ||
+    (typeof fm.title === 'string' && fm.title) ||
+    path.basename(row.path, '.md');
   const chunks = chunkMarkdown(content, chunkOptions);
 
   const tx = db.transaction(() => {

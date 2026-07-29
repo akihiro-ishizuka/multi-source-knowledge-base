@@ -39,8 +39,21 @@ export const SECTION_HEADERS = new Set([
  * セクションで構成されている。長さ判定は原本から抽出した本文にのみ掛ける
  * （build_index.py が `sections["## Extracted Content"]` を渡しているのに合わせる）。
  */
+/**
+ * 本文を行に分ける。
+ *
+ * B32doc は全て CRLF。JavaScript の正規表現では `.` が `\r` にマッチせず
+ * （`\r` は行終端子）、行末に `\r` が残ったままだと `$` を含むパターンが
+ * 一致しない。行に分ける時点で落としておく。
+ */
+function toLines(body) {
+  return String(body || '')
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
+}
+
 export function extractedContent(body) {
-  const lines = String(body || '').split('\n');
+  const lines = toLines(body);
   const start = lines.findIndex((line) => line.trim() === '## Extracted Content');
   if (start === -1) return '';
 
@@ -59,7 +72,7 @@ export function extractedContent(body) {
  * タイトル一致のブーストも検索も機能しない。
  */
 export function extractSummaryKeys(body) {
-  const lines = String(body || '').split('\n');
+  const lines = toLines(body);
   const start = lines.findIndex((line) => line.trim() === '## Summary Keys');
   if (start === -1) return { title: null, summary: null };
 

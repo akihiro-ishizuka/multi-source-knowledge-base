@@ -16,6 +16,7 @@
     "chat": "node chat-server.js",
     "index": "node -e \"import('./vector-search.js').then(m => m.indexAllDocuments(true))\"",
     "index:kb": "node tools/build-index.js",
+    "index:reference": "node tools/build-index.js --reference",
     "embed:kb": "node tools/embed-index.js",
     "eval": "node tools/eval-search.js",
     "verify": "node tools/verify-integrity.js",

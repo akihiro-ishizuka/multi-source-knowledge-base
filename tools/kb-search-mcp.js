@@ -30,19 +30,45 @@ import { DEFAULT_EMBEDDING_MODEL, createEmbedder, queryInput, normalize } from '
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS_DIR = path.join(ROOT, 'docs');
-const INDEX_PATH = path.join(ROOT, DEFAULT_INDEX_PATH);
 
-let db = null;
-function getDb() {
-  if (!db) {
-    if (!fs.existsSync(INDEX_PATH)) {
+/**
+ * コーパスごとに索引を分けている（Stage 4 の実測に基づく）。
+ *
+ * work      実務資料（esa・web・git・手書き）。既定。
+ * reference CATIA 原本ドキュメント（B32doc）。実務検索に混ぜると
+ *           索引時間が2.4倍・DBサイズ +155MB になる割に精度が変わらないため分離。
+ *           タイトルで引くなら docs/knowledge/generated/b32doc の
+ *           カタログの方が精度が高い（Recall@5 0.950 vs 0.725）。
+ */
+const CORPORA = {
+  work: {
+    path: path.join(ROOT, DEFAULT_INDEX_PATH),
+    label: '実務資料',
+    buildCommand: 'node tools/build-index.js',
+  },
+  reference: {
+    path: path.join(ROOT, 'data', 'reference-index.sqlite'),
+    label: 'CATIA原本（B32doc）',
+    buildCommand: 'node tools/compare-b32doc.js（方式2の索引を生成）',
+  },
+};
+
+const openDatabases = new Map();
+
+function getDb(corpus = 'work') {
+  const config = CORPORA[corpus];
+  if (!config) throw new Error(`未知のコーパスです: ${corpus}`);
+
+  if (!openDatabases.has(corpus)) {
+    if (!fs.existsSync(config.path)) {
       throw new Error(
-        `索引がありません: ${DEFAULT_INDEX_PATH}\nnode tools/build-index.js を実行してください。`
+        `${config.label}の索引がありません: ${path.relative(ROOT, config.path).replace(/\\/g, '/')}\n` +
+          `${config.buildCommand} を実行してください。`
       );
     }
-    db = openIndex(INDEX_PATH);
+    openDatabases.set(corpus, openIndex(config.path));
   }
-  return db;
+  return openDatabases.get(corpus);
 }
 
 function ok(payload) {
@@ -97,13 +123,18 @@ server.registerTool(
         .describe('文書種類で絞る'),
       status: z.enum(['active', 'deprecated', 'archived']).optional().describe('業務状態で絞る'),
       path_prefix: z.string().optional().describe('docs/ からの相対パス接頭辞で絞る'),
+      corpus: z
+        .enum(['work', 'reference'])
+        .optional()
+        .describe('検索対象。work=実務資料（既定） / reference=CATIA原本（B32doc）'),
     },
   },
-  async ({ query, limit, source, document_type, status, path_prefix }) => {
+  async ({ query, limit, source, document_type, status, path_prefix, corpus }) => {
     try {
-      const queryVector = await embedQuery(query);
+      const target = corpus || 'work';
+      const queryVector = target === 'work' ? await embedQuery(query) : null;
       const result = search({
-        db: getDb(),
+        db: getDb(target),
         query,
         queryVector,
         docsDir: DOCS_DIR,
@@ -198,11 +229,12 @@ server.registerTool(
     description: '検索結果の chunk_id からチャンク本文とその行範囲を取得する。',
     inputSchema: {
       chunk_id: z.number().int().positive().describe('search_kb が返した chunk_id'),
+      corpus: z.enum(['work','reference']).optional().describe('chunk_id が属するコーパス（既定 work）'),
     },
   },
-  async ({ chunk_id }) => {
+  async ({ chunk_id, corpus }) => {
     try {
-      const row = getDb()
+      const row = getDb(corpus || 'work')
         .prepare(
           `SELECT c.*, d.title AS doc_title, d.url, d.status, d.source, d.post_number,
                   d.document_hash, d.indexed_at
@@ -245,28 +277,55 @@ server.registerTool(
   'index_status',
   {
     description:
-      '索引の状態（文書数・チャンク数・埋め込み数・tokenizer・最終索引日時）を返す。' +
+      'コーパスごとの索引の状態（文書数・チャンク数・埋め込み数・tokenizer・最終索引日時）を返す。' +
       '検索結果が不自然なときや、索引が最新かを確認したいときに使う。',
   },
   async () => {
-    try {
-      const status = indexStatus(getDb());
-      const sizeMb = Number((fs.statSync(INDEX_PATH).size / 1024 / 1024).toFixed(1));
-      return ok({
-        ok: true,
-        ...status,
-        indexSizeMb: sizeMb,
-        vectorSearchAvailable: status.embeddedChunks > 0,
-        note:
-          status.embeddedChunks === 0
-            ? '埋め込みが未生成のため全文検索のみで動作しています（tools/embed-index.js で生成できます）'
-            : undefined,
-      });
-    } catch (error) {
-      return fail(error.message);
+    const corpora = {};
+    for (const [name, config] of Object.entries(CORPORA)) {
+      if (!fs.existsSync(config.path)) {
+        corpora[name] = {
+          available: false,
+          label: config.label,
+          note: `索引がありません。${config.buildCommand} を実行してください`,
+        };
+        continue;
+      }
+      try {
+        const status = indexStatus(getDb(name));
+        corpora[name] = {
+          available: true,
+          label: config.label,
+          ...status,
+          indexSizeMb: Number((fs.statSync(config.path).size / 1024 / 1024).toFixed(1)),
+          vectorSearchAvailable: status.embeddedChunks > 0,
+        };
+      } catch (error) {
+        corpora[name] = { available: false, label: config.label, error: error.message };
+      }
     }
+
+    return ok({
+      ok: true,
+      defaultCorpus: 'work',
+      corpora,
+      note:
+        corpora.work?.embeddedChunks === 0
+          ? '実務資料の埋め込みが未生成のため全文検索のみで動作しています（tools/embed-index.js で生成できます）'
+          : undefined,
+    });
   }
 );
 
+process.once('exit', () => {
+  for (const db of openDatabases.values()) {
+    try {
+      db.close();
+    } catch {
+      /* 既に閉じている */
+    }
+  }
+});
+
 await server.connect(new StdioServerTransport());
-console.error('[kb-search] MCP server started (index: ' + INDEX_PATH + ')');
+console.error('[kb-search] MCP server started (corpora: ' + Object.keys(CORPORA).join(', ') + ')');

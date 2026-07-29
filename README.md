@@ -51,9 +51,9 @@
 │   └── kb-search-mcp.js     # 検索 MCP サーバー
 ├── test/                    # テスト（node --test）
 ├── eval/queries.jsonl       # 検索評価クエリ
-├── data/vector-db.sqlite    # 旧ベクトルDB（Stage 3 評価完了まで保持）
 ├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
-├── data/kb-index.sqlite     # 検索索引（自動生成、.gitignore対象）
+├── data/kb-index.sqlite     # 実務資料の検索索引（自動生成、.gitignore対象）
+├── data/reference-index.sqlite  # 参照コーパス（B32doc）の検索索引（.gitignore対象）
 ├── data/git-cache/          # Gitリポジトリのクローン保持先（差分取得用、.gitignore対象）
 ├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
@@ -376,7 +376,7 @@ npm run dev
 
 - **埋め込み生成**: OpenAI APIの `text-embedding-3-small` モデルを使用
 - **テキスト制限**: 8000文字まで（超過分は切り詰め）
-- **ベクトルDB**: `data/vector-db.sqlite` に永続化（SQLite形式）
+- **ベクトルDB**: `data/vector-db.sqlite`（**現在は空。索引は未生成**）
 - **類似度計算**: コサイン類似度を使用
 - **ハイブリッド検索**: ベクトル検索（70%）+ キーワード検索（30%）のスコアを組み合わせ
 
@@ -511,6 +511,12 @@ CHAT_PORT=3001               # チャットサーバーのポート（デフォ�
 - **増分更新**: 既存のベクトルDBがある場合、新規ファイルのみインデックス化
 - **フォルダ単位インデックス化**: 特定フォルダのみをインデックス化可能
 - **永続化**: `data/vector-db.sqlite` に保存（SQLite形式）
+
+> **この旧ベクトル検索（[vector-search.js](vector-search.js)）は現在使われていません。**
+> 索引は空で、CRLF の frontmatter を解析できない不具合も残っています。
+> 検索は `kb-search` MCP（`data/kb-index.sqlite`）に移行済みです。
+> [chat-server.js](chat-server.js) が 8 つの関数を import しているため、
+> `vector-search.js` の削除は chat-server.js の移行とセットで行う必要があります。
 - **旧形式対応**: `vector-db.json`から自動マイグレーション
 
 #### 検索制限
@@ -732,10 +738,29 @@ npm run contradictions   # 矛盾候補を検出 → reports/contradictions.md
 
 議事録が全体の90%（3,115件）を占めており、決定事項や手順が埋もれています。[.claude/skills/promoting-knowledge/SKILL.md](.claude/skills/promoting-knowledge/SKILL.md) に手順を標準化しました。草案までを作り、登録するかは人間が判断します。
 
-### 索引に含まれないもの
+### コーパスの分離
 
-- **B32doc（約8万件）と catiadoc（1,313件）**: 参照コーパスとして分離。方式は Stage 4 で実測して決めます
-- `document_type: reference` の文書
+実務資料と CATIA 原本（B32doc）は**別の索引**に持ちます。Stage 4 で3方式を実測した結果、同じ索引に混ぜても精度は変わらず、索引時間が 2.4倍・DBサイズが +155MB 増えるだけでした。
+
+```bash
+npm run index:kb                        # 実務資料（data/kb-index.sqlite）
+node tools/build-index.js --reference   # CATIA原本（data/reference-index.sqlite）
+```
+
+`search_kb` の `corpus` で切り替えます（既定は `work`）。
+
+```
+search_kb(query: "スケッチの拘束", corpus: "reference")
+```
+
+| コーパス | 内容 | 件数 | 得意 |
+| --- | --- | ---: | --- |
+| `work` | esa・web・git・手書き | 3,467文書 | 実務の質問全般（ベクトル検索あり） |
+| `reference` | CATIA原本（B32doc の日本語HTML） | 7,563文書 | 本文の内容で引く（Recall@5 0.850） |
+
+**タイトルが分かっている CATIA 文書を探すなら、`docs/knowledge/generated/b32doc/` のカタログ（`procedures-index.jsonl`）の方が精度が高い**です（Recall@5 0.950 対 0.725）。両者は補完関係なので併用してください。
+
+catiadoc（1,313件）と B32doc の英語ドキュメントは、どちらの索引にも含めていません。
 
 ## docs/ の扱いと履歴について
 
