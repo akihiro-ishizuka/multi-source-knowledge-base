@@ -15,7 +15,8 @@
     "ui": "node batch-ui-server.js",
     "chat": "node chat-server.js",
     "index": "node -e \"import('./vector-search.js').then(m => m.indexAllDocuments(true))\"",
-    "dev": "concurrently \"npm run ui\" \"npm run chat\""
+    "dev": "concurrently \"npm run ui\" \"npm run chat\"",
+    "test": "node --test test/"
   },
   "keywords": [
     "esa",
