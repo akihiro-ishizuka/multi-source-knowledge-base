@@ -3,14 +3,19 @@
 import fetch from 'node-fetch';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import dotenv from 'dotenv';
+
+import { parseFrontmatter, hashBody, sha256 } from './tools/lib/frontmatter.js';
+import { classifyDocument } from './tools/lib/metadata-schema.js';
+import { docsRelativePath, recordDocument } from './tools/lib/doc-record.js';
 
 // .envファイルを読み込む
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const DOCS_DIR = path.join(__dirname, 'docs');
 
 // 設定
 const ESA_TEAM_NAME = process.env.ESA_TEAM_NAME || '';
@@ -18,7 +23,7 @@ const ESA_ACCESS_TOKEN = process.env.ESA_ACCESS_TOKEN || '';
 const ESA_API_BASE = `https://api.esa.io/v1/teams/${ESA_TEAM_NAME}`;
 
 // ヘルパー関数: ファイル名を安全にする
-function sanitizeFileName(name) {
+export function sanitizeFileName(name) {
   if (!name) return 'untitled';
   
   // Windowsの予約ファイル名（拡張子なし）
@@ -79,7 +84,7 @@ function sanitizeFileName(name) {
 }
 
 // ヘルパー関数: カテゴリパスを安全なディレクトリ名に変換
-function sanitizeCategoryPath(categoryPath) {
+export function sanitizeCategoryPath(categoryPath) {
   if (!categoryPath) return '';
   
   return categoryPath
@@ -90,7 +95,11 @@ function sanitizeCategoryPath(categoryPath) {
 }
 
 // ヘルパー関数: フロントマターを生成
-function generateFrontMatter(post) {
+//
+// metadata には統一スキーマの4キー（source / managed_by / document_type / status）を渡す。
+// 既存キーの並びと表記は従来のまま維持し、4キーは末尾に追記する
+// （既にダウンロード済みの約3,400件で差分が末尾追記だけに収まるようにするため）。
+export function generateFrontMatter(post, metadata = {}) {
   const frontMatter = {
     title: post.name || 'Untitled',
     date: post.created_at ? new Date(post.created_at).toISOString().split('T')[0] : '',
@@ -100,7 +109,8 @@ function generateFrontMatter(post) {
     category: post.category || '',
     tags: post.tags || [],
     post_number: post.number || null,
-    url: post.url || ''
+    url: post.url || '',
+    ...metadata
   };
 
   let yaml = '---\n';
@@ -109,7 +119,7 @@ function generateFrontMatter(post) {
       if (Array.isArray(value)) {
         yaml += `${key}: [${value.map(v => `"${v}"`).join(', ')}]\n`;
       } else if (typeof value === 'string') {
-        yaml += `${key}: "${value.replace(/"/g, '\\"')}"\n`;
+        yaml += `${key}: ${METADATA_KEYS.has(key) ? value : `"${value.replace(/"/g, '\\"')}"`}\n`;
       } else {
         yaml += `${key}: ${value}\n`;
       }
@@ -117,6 +127,29 @@ function generateFrontMatter(post) {
   }
   yaml += '---\n\n';
   return yaml;
+}
+
+// 統一スキーマの列挙値はクォートしない（Issue #2 の記法に合わせる）
+const METADATA_KEYS = new Set(['source', 'managed_by', 'document_type', 'status']);
+
+/**
+ * 既存ファイルから「人間が決めた値」を引き継ぐ。
+ *
+ * esa 同期は本文を全上書きするが、業務状態（status）と文書種類（document_type）は
+ * 人間の判断で設定される（設計原則1「業務状態と同期状態を分離する」）。
+ * 再ダウンロードのたびに推定値へ戻してしまわないよう、既存値があればそれを優先する。
+ */
+async function readHumanManagedMetadata(filePath) {
+  try {
+    const existing = await fs.readFile(filePath, 'utf-8');
+    const { data } = parseFrontmatter(existing);
+    const preserved = {};
+    if (typeof data.status === 'string' && data.status) preserved.status = data.status;
+    if (typeof data.document_type === 'string' && data.document_type) preserved.document_type = data.document_type;
+    return preserved;
+  } catch {
+    return {}; // 新規ファイル
+  }
 }
 
 // 記事を取得
@@ -176,18 +209,18 @@ async function searchPosts(query = '', options = {}) {
 }
 
 // 記事を保存
-async function savePost(post, outputDir = 'docs') {
+export async function savePost(post, outputDir = 'docs') {
   const postData = post.post || post;
   const fileName = sanitizeFileName(postData.name || `post-${postData.number}`);
-  
+
   // カテゴリパスに基づいてディレクトリ構造を作成
   let categoryDir = '';
   if (postData.category) {
     categoryDir = sanitizeCategoryPath(postData.category);
   }
-  
+
   // ファイルパスを構築（カテゴリ階層を含む）
-  const dirPath = categoryDir 
+  const dirPath = categoryDir
     ? path.join(__dirname, outputDir, categoryDir)
     : path.join(__dirname, outputDir);
   const filePath = path.join(dirPath, `${fileName}.md`);
@@ -195,12 +228,51 @@ async function savePost(post, outputDir = 'docs') {
   // ディレクトリが存在しない場合は作成
   await fs.mkdir(dirPath, { recursive: true });
 
+  // 統一スキーマのメタデータを決定（既存ファイルの人間管理キーは引き継ぐ）
+  const relativePath = docsRelativePath(filePath, DOCS_DIR);
+  const preserved = await readHumanManagedMetadata(filePath);
+  const classification = classifyDocument({
+    relativePath: relativePath || `${fileName}.md`,
+    frontmatter: { post_number: postData.number, category: postData.category, ...preserved }
+  });
+  const metadata = {
+    source: 'esa',
+    managed_by: 'esa-sync',
+    document_type: preserved.document_type || classification.document_type,
+    status: preserved.status || classification.status
+  };
+
   // フロントマターと本文を結合
-  const frontMatter = generateFrontMatter(postData);
-  const content = frontMatter + (postData.body_md || postData.body || '');
+  const frontMatter = generateFrontMatter(postData, metadata);
+  const bodyMd = postData.body_md || postData.body || '';
+  const content = frontMatter + bodyMd;
 
   // ファイルに保存
   await fs.writeFile(filePath, content, 'utf-8');
+
+  // 同期状態を記録する（Stage 2 の差分同期がここを基準にする）
+  if (relativePath) {
+    recordDocument({
+      path: relativePath,
+      source: 'esa',
+      managed_by: 'esa-sync',
+      document_type: metadata.document_type,
+      status: metadata.status,
+      title: postData.name || '',
+      url: postData.url || '',
+      category: postData.category || '',
+      post_number: postData.number ?? null,
+      source_key: postData.number ? `esa:${postData.number}` : null,
+      // esa API の updated_at をそのまま保持する（frontmatter は日付のみに丸めている）
+      source_updated_at: postData.updated_at || null,
+      source_content_hash: sha256(bodyMd),
+      local_content_hash: hashBody(content),
+      downloaded_at: new Date().toISOString(),
+      last_checked_at: new Date().toISOString(),
+      sync_status: 'synced',
+      sync_error: null
+    });
+  }
   console.log(`✅ 記事を保存しました: ${filePath}`);
   console.log(`   タイトル: ${postData.name}`);
   console.log(`   カテゴリ: ${postData.category || '(なし)'}`);
@@ -341,5 +413,9 @@ async function main() {
   }
 }
 
-main();
+// スクリプトとして直接実行されたときだけ main を走らせる。
+// （テストや他モジュールから savePost / generateFrontMatter を import できるようにするため）
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
 

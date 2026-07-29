@@ -3,13 +3,18 @@
 import fetch from 'node-fetch';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { URL } from 'url';
 import TurndownService from 'turndown';
 import * as cheerio from 'cheerio';
 
+import { hashBody, sha256 } from './tools/lib/frontmatter.js';
+import { classifyDocument } from './tools/lib/metadata-schema.js';
+import { docsRelativePath, recordDocument } from './tools/lib/doc-record.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const DOCS_DIR = path.join(__dirname, 'docs');
 
 // 設定
 const DEFAULT_OUTPUT_DIR = 'docs';
@@ -292,25 +297,74 @@ async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
       }
     }
     
+    const relativePath = docsRelativePath(filePath, DOCS_DIR);
+    const etag = response.headers.get('etag');
+    const lastModified = response.headers.get('last-modified');
+
     // 既存ファイルの場合は、ファイルを上書きせずに終了
+    // （Stage 1 では上書き挙動を変えない。ただし Stage 2 の条件付きGET が使えるよう
+    //   ETag / Last-Modified と取得元ハッシュだけは記録しておく。）
     if (isExistingFile) {
+      if (relativePath) {
+        recordDocument({
+          path: relativePath,
+          source: 'web',
+          managed_by: 'web-sync',
+          url,
+          source_key: `web:${url}`,
+          source_content_hash: sha256(markdown),
+          etag,
+          last_modified: lastModified,
+          last_checked_at: new Date().toISOString()
+        });
+      }
       downloadedUrls.add(url);
       return filePath;
     }
-    
+
+    // 統一スキーマのメタデータ
+    const classification = classifyDocument({
+      relativePath: relativePath || `${fileName}.md`,
+      frontmatter: { source: 'web', url }
+    });
+
     // フロントマターを生成
     const frontMatter = `---
 title: ${JSON.stringify(title)}
 url: ${JSON.stringify(url)}
 date: ${new Date().toISOString().split('T')[0]}
 source: web
+managed_by: web-sync
+document_type: ${classification.document_type}
+status: ${classification.status}
 ---
 
 `;
-    
+
     const content = frontMatter + markdown;
-    
+
     await fs.writeFile(filePath, content, 'utf-8');
+
+    if (relativePath) {
+      recordDocument({
+        path: relativePath,
+        source: 'web',
+        managed_by: 'web-sync',
+        document_type: classification.document_type,
+        status: classification.status,
+        title,
+        url,
+        source_key: `web:${url}`,
+        source_content_hash: sha256(markdown),
+        local_content_hash: hashBody(content),
+        etag,
+        last_modified: lastModified,
+        downloaded_at: new Date().toISOString(),
+        last_checked_at: new Date().toISOString(),
+        sync_status: 'synced',
+        sync_error: null
+      });
+    }
     
     console.log(`✅ 保存しました: ${filePath}`);
     console.log(`   タイトル: ${title}`);
@@ -478,5 +532,9 @@ async function main() {
   }
 }
 
-main();
+// スクリプトとして直接実行されたときだけ main を走らせる
+// （テストや他モジュールから import できるようにするため）
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
 
