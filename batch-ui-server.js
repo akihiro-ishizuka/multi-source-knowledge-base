@@ -218,10 +218,12 @@ app.post('/api/batches', async (req, res) => {
         ? outputDir.trim() 
         : null;
       
+      // branch 未入力時はフィールド自体を保存しない（リポジトリのデフォルトブランチを使う）
+      const trimmedBranch = (branch && typeof branch === 'string') ? branch.trim() : '';
       config[name] = {
         type: 'git',
         repository: trimmedRepository,
-        branch: (branch && typeof branch === 'string' && branch.trim() !== '') ? branch.trim() : 'main',
+        ...(trimmedBranch ? { branch: trimmedBranch } : {}),
         outputDir: finalOutputDir
       };
       console.log('Gitバッチとして保存:', JSON.stringify(config[name], null, 2));

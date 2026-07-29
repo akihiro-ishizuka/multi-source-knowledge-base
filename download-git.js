@@ -17,7 +17,6 @@ const __dirname = dirname(__filename);
 dotenv.config();
 
 // デフォルト設定
-const DEFAULT_BRANCH = 'main';
 const DEFAULT_OUTPUT_DIR = 'docs';
 
 // リポジトリURLからリポジトリ名を抽出
@@ -25,7 +24,7 @@ function extractRepoName(repository) {
   try {
     // SSH URLの場合: git@github.com:user/repo.git
     if (repository.startsWith('git@')) {
-      const match = repository.match(/[:/]([^/]+)\/([^/]+)(?:\.git)?$/);
+      const match = repository.match(/[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
       if (match) {
         return match[2];
       }
@@ -131,10 +130,12 @@ async function cloneRepository(repository, branch, outputDir) {
     // 既存のディレクトリが存在する場合は削除
     const targetDir = join(__dirname, outputDir);
     
-    // クローンコマンドを構築
-    // ブランチが存在しない場合のエラーを避けるため、まずブランチ指定なしでクローン
-    // その後、指定されたブランチにチェックアウトする
-    const args = ['clone', '--depth', '1', authRepository, targetDir];
+    // クローンコマンドを構築（ブランチは明示指定されたときのみ渡す）
+    const args = ['clone', '--depth', '1'];
+    if (branch) {
+      args.push('--branch', branch);
+    }
+    args.push(authRepository, targetDir);
     
     console.log(`📥 Gitリポジトリをクローン中...`);
     console.log(`   リポジトリ: ${repository}`);
@@ -248,7 +249,7 @@ async function main() {
     console.error('使用方法: node download-git.js <repository> [オプション]');
     console.error('');
     console.error('オプション:');
-    console.error('  --branch, -b <branch>        ブランチ名 (デフォルト: main)');
+    console.error('  --branch, -b <branch>        ブランチ名 (省略時はリポジトリのデフォルトブランチ)');
     console.error('  --output-dir, -o <dir>        出力ディレクトリ (デフォルト: docs/<repo-name>)');
     console.error('');
     console.error('例:');
@@ -259,7 +260,7 @@ async function main() {
   }
   
   const repository = args[0];
-  let branch = DEFAULT_BRANCH;
+  let branch = null;
   let outputDir = null;
   
   // オプション解析
@@ -287,7 +288,7 @@ async function main() {
   try {
     console.log('🔧 Gitリポジトリのクローンを開始');
     console.log(`   リポジトリ: ${repository}`);
-    console.log(`   ブランチ: ${branch}`);
+    console.log(`   ブランチ: ${branch || '(リポジトリのデフォルト)'}`);
     console.log(`   出力先: ${outputDir}\n`);
     
     await cloneRepository(repository, branch, outputDir);

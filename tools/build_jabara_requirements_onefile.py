@@ -28,7 +28,6 @@ PARTS: list[tuple[str, str]] = [
     ("02_機能要件｜編集と表示（REQ-DISP）", "02_機能要件/編集と表示.md"),
     ("02_機能要件｜出力（REQ-OUT）", "02_機能要件/出力.md"),
     ("02_機能要件｜非機能と運用（REQ-NFR / REQ-UI / REQ-QA）", "02_機能要件/非機能と運用.md"),
-    ("03_実装トラッキング｜要件一覧（充足状況）", "03_実装トラッキング/要件一覧.md"),
 ]
 
 
@@ -47,6 +46,45 @@ def strip_frontmatter(text: str) -> str:
         if end != -1:
             return text[end + 4:].lstrip("\n")
     return text
+
+
+def strip_fulfillment_status(text: str) -> str:
+    """充足状況・対応状況の記述を除去（正本は 要件_充足状況.md）。"""
+    lines_out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if re.match(r"^- \*\*対応状況\*\*:", stripped):
+            continue
+        if re.match(r"^- 対応状況:", stripped):
+            continue
+        if "**対応状況**" in line:
+            line = re.sub(r"\s*/\s*\*\*対応状況\*\*:.*$", "", line)
+        if "対応状況" in line:
+            line = re.sub(r"[。\.]?\s*対応状況[:：].*$", "", line)
+            line = re.sub(r"詳細・対応状況は", "詳細は", line)
+            line = re.sub(
+                r" および 03_実装トラッキング/要件一覧\.md を参照。",
+                " を参照。充足状況は 要件_充足状況.md を参照。",
+                line,
+            )
+        line = line.replace(
+            "**概要 / 詳細 / 優先度 / 対応状況 / 根拠**",
+            "**概要 / 詳細 / 優先度 / 根拠**",
+        )
+        line = line.replace(
+            "実装状況の一覧: 03_実装トラッキング/要件一覧.md",
+            "充足状況: [要件_充足状況.md](./要件_充足状況.md)",
+        )
+        line = line.replace(
+            "実装トラッキングは 03_実装トラッキング/要件一覧.md",
+            "充足状況は [要件_充足状況.md](./要件_充足状況.md)",
+        )
+        line = line.replace(
+            "実装基盤の移行状況は 03_実装トラッキング/要件一覧.md を参照",
+            "移行状況は [要件_充足状況.md](./要件_充足状況.md) を参照",
+        )
+        lines_out.append(line)
+    return "\n".join(lines_out)
 
 
 def demote_headings(text: str) -> str:
@@ -84,6 +122,8 @@ def main() -> None:
     lines.append('updated_by: "abist_ishizuka"')
     lines.append('category: "設計効率化/三桜工業様/蛇腹形状の自動設計/要件"')
     lines.append("tags: []")
+    lines.append("post_number: 4912")
+    lines.append('url: "https://abist.esa.io/posts/4912"')
     lines.append("---")
     lines.append("")
     lines.append("# 蛇腹形状の自動設計 — 要件 統合版（1 ファイル通読用）")
@@ -95,6 +135,9 @@ def main() -> None:
         "> 編集は各正規ファイル（`01_ドメイン/` `02_機能要件/` `03_実装トラッキング/`）で行い、再生成します。"
     )
     lines.append("> ナビゲーション用の入口は [README.md](./README.md)。")
+    lines.append(
+        "> 要件の充足状況（実装トラッキング）は [要件_充足状況.md](./要件_充足状況.md) を参照（本ファイルには記載しない）。"
+    )
     lines.append("")
     lines.append("## 目次")
     lines.append("")
@@ -104,6 +147,7 @@ def main() -> None:
 
     for title, src in PARTS:
         body = strip_frontmatter((REQ / src).read_text(encoding="utf-8"))
+        body = strip_fulfillment_status(body)
         body = neutralize_relative_links(body)
         body = demote_headings(body)
         lines.append("")

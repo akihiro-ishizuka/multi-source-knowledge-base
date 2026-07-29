@@ -87,13 +87,13 @@ export const batchConfigs = {
   'catia-macro-pipeline': {
     'type': "git",
     'repository': "https://github.com/abist-co-ltd/catia-macro-pipeline",
-    'branch': "main",
+    'branch': "feature/governance-package",
     'outputDir': "docs/catia-macro-pipeline"
   },
-  'catia-jabara-design-automation': {
+  'catia-jabara-design-automation_next': {
     'type': "git",
     'repository': "https://github.com/abist-co-ltd/catia-jabara-design-automation",
-    'branch': "main",
+    'branch': "next-2026-05",
     'outputDir': "catia-jabara-design-automation"
   }
 };

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kb-download": {
+      "command": "node",
+      "args": ["tools/kb-download-mcp.js"]
+    }
+  }
+}

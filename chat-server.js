@@ -1,4 +1,5 @@
 import express from 'express';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -895,10 +896,12 @@ app.post('/api/batches', async (req, res) => {
         ? outputDir.trim() 
         : null;
       
+      // branch 未入力時はフィールド自体を保存しない（リポジトリのデフォルトブランチを使う）
+      const trimmedBranch = (branch && typeof branch === 'string') ? branch.trim() : '';
       config[name] = {
         type: 'git',
         repository: trimmedRepository,
-        branch: (branch && typeof branch === 'string' && branch.trim() !== '') ? branch.trim() : 'main',
+        ...(trimmedBranch ? { branch: trimmedBranch } : {}),
         outputDir: finalOutputDir
       };
       console.log('Gitバッチとして保存:', JSON.stringify(config[name], null, 2));
@@ -1636,30 +1639,58 @@ app.get('/batch', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// サーバー起動
-app.listen(PORT, () => {
-  const db = getDB();
-  const countStmt = db.prepare('SELECT COUNT(*) as count FROM documents');
-  const count = countStmt.get();
-  const documentCount = count?.count || 0;
-  
-  const chatModel = process.env.CHAT_MODEL || 'gpt-5-mini';
-  const summaryModel = process.env.SUMMARY_MODEL || 'gpt-5-nano';
-  console.log(`🤖 Multi-Source Knowledge Base サーバー起動: http://localhost:${PORT}`);
-  console.log(`📚 ベクトルDB: ${documentCount}件`);
-  console.log(`🤖 チャットモデル: ${chatModel}`);
-  console.log(`📝 要約モデル: ${summaryModel}`);
-  console.log(`🔢 埋め込みモデル: text-embedding-3-small`);
-}).on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`❌ エラー: ポート ${PORT} は既に使用されています。`);
-    console.error(`   以下のいずれかの方法で解決してください:`);
-    console.error(`   1. 既存のプロセスを終了: netstat -ano | findstr :${PORT} でプロセスIDを確認し、taskkill /PID <PID> /F で終了`);
-    console.error(`   2. 別のポートを使用: 環境変数 CHAT_PORT を変更（例: CHAT_PORT=3002）`);
-    process.exit(1);
-  } else {
-    console.error('❌ サーバー起動エラー:', err);
-    process.exit(1);
+function isPortInUse(port, host) {
+  return new Promise((resolve) => {
+    const tester = net.createServer()
+      .once('error', (err) => resolve(err.code === 'EADDRINUSE'))
+      .once('listening', () => tester.close(() => resolve(false)))
+      .listen(port, host);
+  });
+}
+
+async function ensurePortAvailable(port) {
+  for (const host of ['127.0.0.1', '::1']) {
+    if (await isPortInUse(port, host)) {
+      console.error(`❌ エラー: ポート ${port} は ${host} で既に使用されています。`);
+      console.error('   別プロジェクト（例: project-effort-tracking-system の Vite）が起動している可能性があります。');
+      console.error('   以下のいずれかの方法で解決してください:');
+      console.error(`   1. 既存のプロセスを終了: netstat -ano | findstr :${port}`);
+      console.error('   2. 別のポートを使用: 環境変数 CHAT_PORT を変更（例: CHAT_PORT=3002）');
+      process.exit(1);
+    }
   }
-});
+}
+
+async function startServer() {
+  await ensurePortAvailable(PORT);
+
+  const server = app.listen({ port: PORT, host: '::', ipv6Only: false }, () => {
+    const db = getDB();
+    const countStmt = db.prepare('SELECT COUNT(*) as count FROM documents');
+    const count = countStmt.get();
+    const documentCount = count?.count || 0;
+
+    const chatModel = process.env.CHAT_MODEL || 'gpt-5-mini';
+    const summaryModel = process.env.SUMMARY_MODEL || 'gpt-5-nano';
+    console.log(`🤖 Multi-Source Knowledge Base サーバー起動: http://localhost:${PORT}`);
+    console.log(`📚 ベクトルDB: ${documentCount}件`);
+    console.log(`🤖 チャットモデル: ${chatModel}`);
+    console.log(`📝 要約モデル: ${summaryModel}`);
+    console.log(`🔢 埋め込みモデル: text-embedding-3-small`);
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`❌ エラー: ポート ${PORT} は既に使用されています。`);
+      console.error(`   1. 既存のプロセスを終了: netstat -ano | findstr :${PORT}`);
+      console.error('   2. 別のポートを使用: 環境変数 CHAT_PORT を変更（例: CHAT_PORT=3002）');
+      process.exit(1);
+    } else {
+      console.error('❌ サーバー起動エラー:', err);
+      process.exit(1);
+    }
+  });
+}
+
+startServer();
 

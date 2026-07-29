@@ -11,6 +11,7 @@
 │   └── run-esa-mcp.js       # .envのESA_ACCESS_TOKENを読んでesa MCPを起動するラッパー
 ├── docs/                    # ドキュメントファイル（.gitignore対象）
 ├── bk/                      # バックアップ・一時ファイル（.gitignore対象）
+├── data/                    # ランタイムデータ（ベクトルDB等、.gitignore対象）
 ├── scripts/                 # VBA管理スクリプト
 ├── tools/                   # 開発支援ツール
 ├── public/                  # Web UI用の静的ファイル
@@ -26,7 +27,7 @@
 ├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
 ├── vector-search.js         # ベクトル検索エンジン
 ├── local-docs-search.js     # ローカルドキュメント検索
-├── vector-db.sqlite         # ベクトルDB（SQLite形式、自動生成）
+├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
 ├── package.json
 ├── env.example.txt          # 環境変数のサンプル
 └── README.md
@@ -188,42 +189,58 @@ node download-web.js https://example.com/docs --output-dir docs --max-depth 3 --
 - 既存ファイルの上書き防止
 - 相対URLを絶対URLに自動変換
 
-#### 7. 複数カテゴリを一括ダウンロード（バッチ機能）
+#### 7. 定義済みバッチで一括ダウンロード（バッチ機能）
 
-複数のカテゴリを同時にダウンロードする場合は、バッチ機能を使用します。
+`batch-config.js` に定義した名前付きバッチで、esa カテゴリ・Web サイト・Git リポジトリのダウンロードをまとめて実行できます。
 
-**手順:**
-
-1. `batch-config.js`ファイルを編集して、ダウンロードしたいカテゴリパスを配列で定義します：
+**バッチの3つの型**（実在する定義からの抜粋）:
 
 ```javascript
 export const batchConfigs = {
-  'default': [
-    '議事録/設計効率化/三桜工業様定例',
-    '設計効率化/三桜工業様/蛇腹形状の自動設計'
+  // 1) esa カテゴリバッチ: カテゴリパスの配列（docs/<バッチ名>/ に保存）
+  '蛇腹形状の自動設計': [
+    '設計効率化/三桜工業様/蛇腹形状の自動設計',
+    '議事録/設計効率化/三桜工業様定例'
   ],
-  
-  // 必要に応じて、複数のバッチ設定を定義できます
-  'custom-batch-1': [
-    'カテゴリパス1',
-    'カテゴリパス2',
-    'カテゴリパス3'
-  ],
+
+  // 2) Web バッチ: URL を再帰クロールして Markdown 保存
+  'catiadoc': {
+    'type': "web",
+    'url': "http://catiadoc.free.fr/online/interfaces/CAAHomeIdx.htm",
+    'outputDir': "docs/catiadoc",
+    'maxDepth': 10,
+    'delay': 1000
+  },
+
+  // 3) Git バッチ: リポジトリを --depth 1 でクローン
+  'catia-flotherm-prep': {
+    'type': "git",
+    'repository': "https://github.com/abist-co-ltd/catia-flotherm-prep",
+    'branch': "main",
+    'outputDir': "docs/catia-flotherm-prep"
+  },
 };
 ```
 
-2. バッチを実行します：
+**実行方法**（バッチ名は必須。省略すると存在しない `default` を探してエラーになります）:
 
 ```bash
-# デフォルトのバッチを実行
-npm run download:batch
+# npm run 経由（PowerShell での文字化けを避けられるため推奨）
+npm run download:batch -- 蛇腹形状の自動設計
 
-# または、特定のバッチ名を指定
-node download-batch.js default
-node download-batch.js custom-batch-1
+# または直接実行
+node download-batch.js 蛇腹形状の自動設計
 ```
 
-バッチ実行時は、各カテゴリが順次ダウンロードされ、進捗状況と結果が表示されます。
+バッチ実行時は、各カテゴリ（または Web/Git ダウンロード）が順次実行され、進捗状況と結果が表示されます。
+
+**AI エージェントから使う（MCP・推奨）:**
+
+Cursor / Claude Code のエージェントは `kb-download` MCP サーバー（`tools/kb-download-mcp.js`、`.cursor/mcp.json` と `.mcp.json` に登録済み）経由でダウンロード／バッチ実行をツール呼び出しできます。ターミナルでコマンドを打つ代わりに、チャットで「利用可能なバッチを一覧して」「`蛇腹形状の自動設計` バッチを実行して」のように依頼してください。
+
+- 提供ツール: `list_batches` / `run_batch` / `download_esa_post` / `download_esa_category` / `download_esa_search` / `download_web` / `download_git`
+- 実行系ツールの応答は `{ok, exitCode, command, outputDir, stdoutTail, stderrTail, error}` の JSON テキスト（`list_batches` のみ `{ok, count, batches}`）
+- エージェント向けの使い分けガイド: `.claude/skills/downloading-kb-docs/SKILL.md`
 
 #### 8. 統合管理画面（推奨）
 
@@ -331,7 +348,7 @@ npm run dev
 
 - **埋め込み生成**: OpenAI APIの `text-embedding-3-small` モデルを使用
 - **テキスト制限**: 8000文字まで（超過分は切り詰め）
-- **ベクトルDB**: `vector-db.sqlite` に永続化（SQLite形式）
+- **ベクトルDB**: `data/vector-db.sqlite` に永続化（SQLite形式）
 - **類似度計算**: コサイン類似度を使用
 - **ハイブリッド検索**: ベクトル検索（70%）+ キーワード検索（30%）のスコアを組み合わせ
 
@@ -465,7 +482,7 @@ CHAT_PORT=3001               # チャットサーバーのポート（デフォ�
 - **インデックス化**: 初回実行時または `forceReindex=true` で全ドキュメントをインデックス化
 - **増分更新**: 既存のベクトルDBがある場合、新規ファイルのみインデックス化
 - **フォルダ単位インデックス化**: 特定フォルダのみをインデックス化可能
-- **永続化**: `vector-db.sqlite` に保存（SQLite形式）
+- **永続化**: `data/vector-db.sqlite` に保存（SQLite形式）
 - **旧形式対応**: `vector-db.json`から自動マイグレーション
 
 #### 検索制限
