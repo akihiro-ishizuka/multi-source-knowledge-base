@@ -59,6 +59,21 @@ export function docsRelativePath(absoluteFilePath, docsDir = path.join(ROOT, 'do
 }
 
 /**
+ * docs/ 相対パスの記録を取得する。DB が開けなければ null（＝記録なし扱い）。
+ * 差分同期はここが null のとき「判断できない」側に倒す。
+ */
+export function getRecord(relativePath) {
+  const db = getSyncState();
+  if (!db) return null;
+  try {
+    return db.getDocument(relativePath) || null;
+  } catch (error) {
+    console.error(`⚠️  sync-state の読み取りに失敗しました (${relativePath}): ${error.message}`);
+    return null;
+  }
+}
+
+/**
  * ダウンロード結果を DB に記録する（失敗しても例外を投げない）。
  * @param {Object} record  sync-state.upsertDocument が受け取る形。path は docs/ 相対
  */

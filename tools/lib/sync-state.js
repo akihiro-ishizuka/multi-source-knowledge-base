@@ -210,6 +210,12 @@ class SyncState {
       where.push('path LIKE ?');
       params.push(toPosix(filter.pathPrefix).replace(/\/$/, '') + '/%');
     }
+    if (filter.categoryPrefix) {
+      // esa のカテゴリは階層文字列。前方一致で下位カテゴリも含める
+      where.push('(category = ? OR category LIKE ?)');
+      const prefix = String(filter.categoryPrefix).replace(/\/$/, '');
+      params.push(prefix, prefix + '/%');
+    }
     const sql = `SELECT * FROM documents${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY path`;
     return this.raw.prepare(sql).all(...params);
   }

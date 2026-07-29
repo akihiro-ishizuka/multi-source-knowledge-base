@@ -8,7 +8,14 @@ import dotenv from 'dotenv';
 
 import { parseFrontmatter, hashBody, sha256 } from './tools/lib/frontmatter.js';
 import { classifyDocument } from './tools/lib/metadata-schema.js';
-import { docsRelativePath, recordDocument } from './tools/lib/doc-record.js';
+import { docsRelativePath, recordDocument, getRecord, getSyncState } from './tools/lib/doc-record.js';
+import {
+  decideSyncAction,
+  decideMissingCandidate,
+  newSyncSummary,
+  recordSyncResult
+} from './tools/lib/sync-planner.js';
+import { writeSyncReport, printSyncSummary } from './tools/lib/sync-report.js';
 
 // .envファイルを読み込む
 dotenv.config();
@@ -132,25 +139,9 @@ export function generateFrontMatter(post, metadata = {}) {
 // 統一スキーマの列挙値はクォートしない（Issue #2 の記法に合わせる）
 const METADATA_KEYS = new Set(['source', 'managed_by', 'document_type', 'status']);
 
-/**
- * 既存ファイルから「人間が決めた値」を引き継ぐ。
- *
- * esa 同期は本文を全上書きするが、業務状態（status）と文書種類（document_type）は
- * 人間の判断で設定される（設計原則1「業務状態と同期状態を分離する」）。
- * 再ダウンロードのたびに推定値へ戻してしまわないよう、既存値があればそれを優先する。
- */
-async function readHumanManagedMetadata(filePath) {
-  try {
-    const existing = await fs.readFile(filePath, 'utf-8');
-    const { data } = parseFrontmatter(existing);
-    const preserved = {};
-    if (typeof data.status === 'string' && data.status) preserved.status = data.status;
-    if (typeof data.document_type === 'string' && data.document_type) preserved.document_type = data.document_type;
-    return preserved;
-  } catch {
-    return {}; // 新規ファイル
-  }
-}
+// 注: 既存ファイルから「人間が決めた値」を引き継ぐ処理は humanManagedFrom() にある。
+// 業務状態（status）と文書種類（document_type）は人間の判断で設定されるため、
+// 同期のたびに推定値へ戻してしまわないよう既存値を優先する（設計原則1）。
 
 // 記事を取得
 async function getPost(postNumber) {
@@ -208,31 +199,71 @@ async function searchPosts(query = '', options = {}) {
   return { posts: allPosts };
 }
 
-// 記事を保存
-export async function savePost(post, outputDir = 'docs') {
-  const postData = post.post || post;
+// 記事の保存先パスを決める（保存せずにパスだけ必要な場面でも使う）
+export function resolvePostPath(postData, outputDir = 'docs') {
   const fileName = sanitizeFileName(postData.name || `post-${postData.number}`);
-
-  // カテゴリパスに基づいてディレクトリ構造を作成
-  let categoryDir = '';
-  if (postData.category) {
-    categoryDir = sanitizeCategoryPath(postData.category);
-  }
-
-  // ファイルパスを構築（カテゴリ階層を含む）
+  const categoryDir = postData.category ? sanitizeCategoryPath(postData.category) : '';
   const dirPath = categoryDir
     ? path.join(__dirname, outputDir, categoryDir)
     : path.join(__dirname, outputDir);
-  const filePath = path.join(dirPath, `${fileName}.md`);
+  return { dirPath, filePath: path.join(dirPath, `${fileName}.md`) };
+}
 
-  // ディレクトリが存在しない場合は作成
-  await fs.mkdir(dirPath, { recursive: true });
+/**
+ * 記事を保存する（差分同期）。
+ *
+ * 取得元とローカルの両方を見て、上書きしてよいかを sync-planner に判定させる。
+ * 未変更なら書かない。ローカル編集があれば上書きしない（conflict）。
+ *
+ * @param {Object} options  {force, dryRun}
+ * @returns {{path, action, write, reason, filePath, postNumber, title}}
+ */
+export async function savePost(post, outputDir = 'docs', options = {}) {
+  const postData = post.post || post;
+  const { dirPath, filePath } = resolvePostPath(postData, outputDir);
+  const relativePath = docsRelativePath(filePath, DOCS_DIR);
+  const bodyMd = postData.body_md || postData.body || '';
+
+  // --- 現在のローカル状態と記録を集める ---
+  const existing = await readFileIfExists(filePath);
+  const record = relativePath ? getRecord(relativePath) : null;
+
+  const decision = decideSyncAction({
+    remote: { contentHash: sha256(bodyMd), updatedAt: postData.updated_at || null },
+    record,
+    local: { exists: existing !== null, bodyHash: existing === null ? null : hashBody(existing) },
+    force: options.force === true
+  });
+
+  const item = {
+    path: relativePath,
+    filePath,
+    postNumber: postData.number ?? null,
+    title: postData.name || '',
+    action: decision.action,
+    reason: decision.reason
+  };
+
+  // --- 書かない場合は記録だけ更新して終了 ---
+  if (!decision.write) {
+    if (relativePath && !options.dryRun) {
+      recordDocument({
+        path: relativePath,
+        // 取得元の最新状態は記録しておく（次回判定の材料にする）
+        source_updated_at: postData.updated_at || null,
+        last_checked_at: new Date().toISOString(),
+        sync_status: syncStatusFor(decision.action),
+        ...(decision.action === 'adopt' ? adoptFields(postData, relativePath, existing) : {})
+      });
+    }
+    logSkip(item);
+    return item;
+  }
 
   // 統一スキーマのメタデータを決定（既存ファイルの人間管理キーは引き継ぐ）
-  const relativePath = docsRelativePath(filePath, DOCS_DIR);
-  const preserved = await readHumanManagedMetadata(filePath);
+  const preserved = existing === null ? {} : humanManagedFrom(existing);
   const classification = classifyDocument({
-    relativePath: relativePath || `${fileName}.md`,
+    relativePath: relativePath || path.basename(filePath),
     frontmatter: { post_number: postData.number, category: postData.category, ...preserved }
   });
   const metadata = {
@@ -242,15 +273,42 @@ export async function savePost(post, outputDir = 'docs') {
     status: preserved.status || classification.status
   };
 
-  // フロントマターと本文を結合
-  const frontMatter = generateFrontMatter(postData, metadata);
-  const bodyMd = postData.body_md || postData.body || '';
-  const content = frontMatter + bodyMd;
+  const content = generateFrontMatter(postData, metadata) + bodyMd;
 
-  // ファイルに保存
+  // 生成結果が既存ファイルと 1 バイトも変わらないなら書かない。
+  //
+  // source_content_hash が未記録（backfill で作った記録など）の場合、判定は
+  // updated_at にフォールバックする。frontmatter の updated_at は日付のみに
+  // 丸められているため、取得元の完全な updated_at と比べると常に「新しい」と
+  // 出てしまう。ここで実体を比較することで、無意味な全件書き換えを防ぐ。
+  if (existing !== null && content === existing) {
+    item.action = 'unchanged';
+    item.reason = '取得元の内容が現在のファイルと同一のため書き込みませんでした';
+    if (relativePath && !options.dryRun) {
+      recordDocument({
+        path: relativePath,
+        source_updated_at: postData.updated_at || null,
+        source_content_hash: sha256(bodyMd),
+        local_content_hash: hashBody(existing),
+        last_checked_at: new Date().toISOString(),
+        missing_count: 0,
+        missing_since: null,
+        sync_status: 'synced',
+        sync_error: null
+      });
+    }
+    logSkip(item);
+    return item;
+  }
+
+  if (options.dryRun) {
+    console.log(`📝 [dry-run] ${decision.action}: ${filePath}`);
+    return item;
+  }
+
+  await fs.mkdir(dirPath, { recursive: true });
   await fs.writeFile(filePath, content, 'utf-8');
 
-  // 同期状態を記録する（Stage 2 の差分同期がここを基準にする）
   if (relativePath) {
     recordDocument({
       path: relativePath,
@@ -269,17 +327,175 @@ export async function savePost(post, outputDir = 'docs') {
       local_content_hash: hashBody(content),
       downloaded_at: new Date().toISOString(),
       last_checked_at: new Date().toISOString(),
+      missing_count: 0,
+      missing_since: null,
       sync_status: 'synced',
       sync_error: null
     });
   }
-  console.log(`✅ 記事を保存しました: ${filePath}`);
+
+  const label = decision.action === 'create' ? '保存' : '更新';
+  console.log(`✅ 記事を${label}しました: ${filePath}`);
   console.log(`   タイトル: ${postData.name}`);
   console.log(`   カテゴリ: ${postData.category || '(なし)'}`);
   console.log(`   記事番号: ${postData.number}`);
   console.log(`   URL: ${postData.url || ''}\n`);
 
-  return filePath;
+  return item;
+}
+
+function logSkip(item) {
+  const icon = item.action === 'conflict' ? '⚠️ ' : '⏭️ ';
+  const label = {
+    unchanged: '変更なし',
+    local_modified: 'ローカル編集あり（上書きしません）',
+    conflict: '競合（取得元更新 + ローカル編集。上書きしません）',
+    adopt: '記録が無いため記録のみ作成',
+    unknown_local: 'ローカル編集の有無が不明のため上書きしません'
+  }[item.action] || item.action;
+  console.log(`${icon} ${label}: ${item.filePath}`);
+}
+
+/** 書かないときの sync_status */
+function syncStatusFor(action) {
+  if (action === 'conflict') return 'conflict';
+  if (action === 'local_modified') return 'modified_local';
+  return 'synced';
+}
+
+/** adopt（記録が無い既存ファイル）のときに埋める最低限の情報 */
+function adoptFields(postData, relativePath, existing) {
+  return {
+    source: 'esa',
+    managed_by: 'esa-sync',
+    title: postData.name || '',
+    url: postData.url || '',
+    category: postData.category || '',
+    post_number: postData.number ?? null,
+    source_key: postData.number ? `esa:${postData.number}` : null,
+    source_content_hash: null, // ローカルが取得元と一致する保証が無いので入れない
+    local_content_hash: existing === null ? null : hashBody(existing)
+  };
+}
+
+async function readFileIfExists(filePath) {
+  try {
+    return await fs.readFile(filePath, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
+function humanManagedFrom(content) {
+  const { data } = parseFrontmatter(content);
+  const preserved = {};
+  if (typeof data.status === 'string' && data.status) preserved.status = data.status;
+  if (typeof data.document_type === 'string' && data.document_type) preserved.document_type = data.document_type;
+  return preserved;
+}
+
+/** 連続不在が何回続いたら個別取得で確認するか */
+const MISSING_THRESHOLD = Number(process.env.KB_MISSING_THRESHOLD) || 3;
+
+/**
+ * 取得元一覧に無くなった文書を扱う（設計原則5「削除誤判定の防止」）。
+ *
+ * 一覧不在は削除の証拠にならない（カテゴリ移動・権限変更・WIP変化でも起きる）。
+ * ここでは missing_count を増やすだけで、閾値に達したものだけ記事ID個別取得で確認し、
+ * それも失敗した場合にのみ sync_status: source_missing にする。
+ * 業務状態 status（deprecated 等）は変更しない。
+ */
+async function detectMissingPosts({ summary, seenPostNumbers, outputDir, categoryPath }) {
+  const db = getSyncState();
+  if (!db) return;
+
+  const pathPrefix = docsRelativePath(path.join(__dirname, outputDir), DOCS_DIR) ?? '';
+  let tracked;
+  try {
+    tracked = db.listDocuments({
+      source: 'esa',
+      ...(pathPrefix ? { pathPrefix } : {}),
+      categoryPrefix: categoryPath
+    });
+  } catch (error) {
+    console.error(`⚠️  欠落判定のための一覧取得に失敗しました: ${error.message}`);
+    return;
+  }
+
+  for (const row of tracked) {
+    if (!row.post_number || seenPostNumbers.has(row.post_number)) {
+      if (row.missing_count > 0) db.clearMissing(row.path);
+      continue;
+    }
+
+    const missingCount = db.markMissing(row.path);
+
+    // 閾値未満のうちは個別取得もしない（API 呼び出しを増やさない）
+    if (missingCount < MISSING_THRESHOLD) {
+      recordSyncResult(summary, {
+        path: row.path,
+        postNumber: row.post_number,
+        action: 'missing',
+        reason: decideMissingCandidate({
+          fullSyncSucceeded: summary.fullSyncSucceeded,
+          missingCount,
+          individualFetchFailed: true,
+          threshold: MISSING_THRESHOLD
+        }).reason
+      });
+      continue;
+    }
+
+    // 閾値に達したので記事ID個別取得で確認する
+    let individualFetchFailed = false;
+    let fetchError = null;
+    try {
+      await getPost(row.post_number);
+    } catch (error) {
+      individualFetchFailed = true;
+      fetchError = error.message;
+    }
+
+    const verdict = decideMissingCandidate({
+      fullSyncSucceeded: summary.fullSyncSucceeded,
+      missingCount,
+      individualFetchFailed,
+      threshold: MISSING_THRESHOLD
+    });
+
+    if (verdict.sourceMissing) {
+      // status は変えない。業務判断は人間が行う（設計原則1）
+      db.upsertDocument({
+        path: row.path,
+        sync_status: 'source_missing',
+        sync_error: fetchError
+      });
+    } else if (!individualFetchFailed) {
+      // 一覧に出ないだけで記事は存在する → 欠落カウントを戻す
+      db.clearMissing(row.path);
+    }
+
+    recordSyncResult(summary, {
+      path: row.path,
+      postNumber: row.post_number,
+      action: 'missing',
+      reason: verdict.reason,
+      sourceMissing: verdict.sourceMissing,
+      missingCount
+    });
+  }
+}
+
+/** サマリを閉じてレポート出力と表示を行う */
+function finishSync(summary, label, syncOptions) {
+  summary.finishedAt = new Date().toISOString();
+  if (syncOptions?.dryRun) {
+    printSyncSummary(summary, null);
+    return null;
+  }
+  const reportPath = writeSyncReport(summary, { label });
+  printSyncSummary(summary, reportPath);
+  return reportPath;
 }
 
 // メイン処理
@@ -297,9 +513,18 @@ async function main() {
 
   // 出力ディレクトリを取得（オプション）
   const outputDirIndex = args.findIndex(arg => arg === '--output-dir' || arg === '-o');
-  const outputDir = outputDirIndex >= 0 && args[outputDirIndex + 1] 
-    ? args[outputDirIndex + 1] 
+  const outputDir = outputDirIndex >= 0 && args[outputDirIndex + 1]
+    ? args[outputDirIndex + 1]
     : 'docs';
+
+  // 差分同期のオプション
+  const syncOptions = {
+    force: args.includes('--force'),
+    dryRun: args.includes('--dry-run')
+  };
+  if (syncOptions.dryRun) {
+    console.log('🔎 dry-run: ファイルにも DB にも書き込みません\n');
+  }
 
   try {
     if (args.includes('--post') || args.includes('-p')) {
@@ -314,8 +539,16 @@ async function main() {
       }
 
       console.log(`📥 記事 #${postNumber} をダウンロード中...\n`);
+      const summary = newSyncSummary('esa');
+      summary.command = process.argv.slice(1);
+      summary.options = { outputDir, ...syncOptions };
+      // 1件取得は全件同期ではないので、欠落判定の前提を満たさない
+      summary.fullSyncSucceeded = false;
+
       const response = await getPost(postNumber);
-      await savePost(response, outputDir);
+      recordSyncResult(summary, await savePost(response, outputDir, syncOptions));
+
+      finishSync(summary, `post-${postNumber}`, syncOptions);
 
     } else if (args.includes('--category') || args.includes('-c')) {
       // カテゴリパスでダウンロード
@@ -337,13 +570,20 @@ async function main() {
         `category:"${categoryPath}"`
       ];
 
+      const summary = newSyncSummary('esa');
+      summary.command = process.argv.slice(1);
+      summary.options = { outputDir, category: categoryPath, ...syncOptions };
+
       let allPosts = [];
-      
+      let listingSucceeded = false;
+
       for (const query of queries) {
         console.log(`📁 カテゴリを検索中: ${query}\n`);
+        // 一覧取得が途中で失敗したら例外になる。欠落判定の前提が崩れるため握りつぶさない
         const response = await searchPosts(query);
+        listingSucceeded = true;
         const posts = response.posts || [];
-        
+
         if (posts.length > 0) {
           console.log(`📋 ${posts.length}件の記事が見つかりました\n`);
           allPosts = posts;
@@ -354,14 +594,31 @@ async function main() {
       if (allPosts.length === 0) {
         console.log('⚠️  記事が見つかりませんでした');
         console.log('   カテゴリパスを確認してください: ' + categoryPath);
+        // 0件でも「カテゴリごと消えた」とは判定しない（設計原則5）
+        summary.fullSyncSucceeded = listingSucceeded;
+        summary.note = '一覧が0件でした。カテゴリ名の誤りの可能性があるため欠落判定は行いません';
+        finishSync(summary, categoryPath, syncOptions);
         return;
       }
 
       for (const post of allPosts) {
-        await savePost({ post }, outputDir);
+        recordSyncResult(summary, await savePost({ post }, outputDir, syncOptions));
       }
 
-      console.log(`✅ 合計 ${allPosts.length}件の記事をダウンロードしました`);
+      summary.fullSyncSucceeded = listingSucceeded;
+
+      // 一覧に無くなった文書の扱い（設計原則5: 一覧不在だけでは欠落にしない）
+      if (!syncOptions.dryRun) {
+        await detectMissingPosts({
+          summary,
+          seenPostNumbers: new Set(allPosts.map((p) => p.number)),
+          outputDir,
+          categoryPath
+        });
+      }
+
+      console.log(`✅ 合計 ${allPosts.length}件の記事を処理しました`);
+      finishSync(summary, categoryPath, syncOptions);
 
     } else if (args.includes('--search') || args.includes('-s')) {
       // 検索クエリでダウンロード
@@ -369,21 +626,29 @@ async function main() {
       const query = args[queryIndex + 1] || '';
 
       console.log(`🔍 記事を検索中: "${query}"\n`);
+      const summary = newSyncSummary('esa');
+      summary.command = process.argv.slice(1);
+      summary.options = { outputDir, query, ...syncOptions };
+      // 検索結果は全件一覧ではないので、欠落判定の前提を満たさない
+      summary.fullSyncSucceeded = false;
+
       const response = await searchPosts(query);
       const posts = response.posts || [];
 
       if (posts.length === 0) {
         console.log('⚠️  記事が見つかりませんでした');
+        finishSync(summary, `search-${query}`, syncOptions);
         return;
       }
 
       console.log(`📋 ${posts.length}件の記事が見つかりました\n`);
 
       for (const post of posts) {
-        await savePost({ post }, outputDir);
+        recordSyncResult(summary, await savePost({ post }, outputDir, syncOptions));
       }
 
-      console.log(`✅ 合計 ${posts.length}件の記事をダウンロードしました`);
+      console.log(`✅ 合計 ${posts.length}件の記事を処理しました`);
+      finishSync(summary, `search-${query}`, syncOptions);
 
     } else {
       // 使用方法を表示
