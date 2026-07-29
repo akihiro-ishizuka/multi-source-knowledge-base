@@ -64,6 +64,23 @@ export function identifierTerms(query) {
   );
 }
 
+/**
+ * 識別子だけのクエリか（`#398` / `PySide6` / `shrink_clamp_bellow_overlap_mm` など）。
+ *
+ * この種のクエリは「その語を含む文書」が欲しいのであって、意味が近い文書は要らない。
+ * ベクトル検索を混ぜると完全一致が意味的近傍に薄められ、実測で
+ * 識別子クエリの Recall@5 が 1.000 から 0.917 に落ちた。
+ */
+export function isPureIdentifierQuery(query) {
+  const text = String(query).trim();
+  if (!text) return false;
+  // 日本語が含まれていれば自然文として扱う
+  if (/[一-鿿ぁ-んァ-ヶ]/.test(text)) return false;
+
+  const terms = extractQueryTerms(text);
+  return terms.length > 0 && terms.every((t) => identifierTerms(text).includes(t));
+}
+
 function toMatchExpression(query, tokenizer) {
   const quote = (t) => `"${t.replace(/"/g, '""')}"`;
   const terms = extractQueryTerms(query);
@@ -156,6 +173,43 @@ export function shortTermSearch(db, query, options = {}) {
 }
 
 /**
+ * ベクトルを1つの連続した Float32Array にまとめて保持する。
+ *
+ * 毎クエリで SQLite から全ベクトルを読み直すと 51,345件で 2.2秒かかっていた。
+ * 内積計算自体は数十msで済むので、コストの大半は行の取り出しと BLOB の復号。
+ * プロセス内で一度だけ読み、以降は使い回す。
+ *
+ * 索引が更新されたら作り直す必要があるため、埋め込み件数が変わったら破棄する。
+ */
+const vectorCache = new WeakMap();
+
+function loadVectorMatrix(db) {
+  const cached = vectorCache.get(db);
+  const count = db.prepare('SELECT COUNT(*) AS n FROM embeddings').get().n;
+  if (cached && cached.count === count) return cached;
+
+  const rows = db.prepare('SELECT chunk_id, vector FROM embeddings ORDER BY chunk_id').all();
+  if (rows.length === 0) {
+    const empty = { count: 0, ids: [], matrix: null, dimensions: 0 };
+    vectorCache.set(db, empty);
+    return empty;
+  }
+
+  const dimensions = fromBlob(rows[0].vector).length;
+  const matrix = new Float32Array(rows.length * dimensions);
+  const ids = new Int32Array(rows.length);
+
+  for (let i = 0; i < rows.length; i++) {
+    ids[i] = rows[i].chunk_id;
+    matrix.set(fromBlob(rows[i].vector), i * dimensions);
+  }
+
+  const entry = { count, ids, matrix, dimensions };
+  vectorCache.set(db, entry);
+  return entry;
+}
+
+/**
  * ベクトル検索（全チャンク線形走査）。
  * 埋め込みが1件も無ければ空配列を返す（全文検索だけで動く）。
  */
@@ -163,29 +217,57 @@ export function vectorSearch(db, queryVector, options = {}) {
   const opts = { ...DEFAULT_SEARCH_OPTIONS, ...options };
   if (!queryVector) return [];
 
+  const { ids, matrix, dimensions, count } = loadVectorMatrix(db);
+  if (count === 0 || queryVector.length !== dimensions) return [];
+
+  // 上位 candidateLimit 件だけ必要なので、全件のスコア配列は作らず
+  // 最小値を保持しながら選抜する
+  const top = [];
+  let worst = -Infinity;
+
+  for (let i = 0; i < ids.length; i++) {
+    const offset = i * dimensions;
+    let score = 0;
+    for (let d = 0; d < dimensions; d++) score += queryVector[d] * matrix[offset + d];
+
+    if (top.length < opts.candidateLimit) {
+      top.push({ chunkId: ids[i], score });
+      if (top.length === opts.candidateLimit) {
+        top.sort((a, b) => a.score - b.score);
+        worst = top[0].score;
+      }
+    } else if (score > worst) {
+      top[0] = { chunkId: ids[i], score };
+      top.sort((a, b) => a.score - b.score);
+      worst = top[0].score;
+    }
+  }
+
+  top.sort((a, b) => b.score - a.score);
+  if (top.length === 0) return [];
+
+  // 選ばれたチャンクだけ本体を取り出す（全件 JOIN しない）
   const filter = buildFilterSql(opts);
+  const placeholders = top.map(() => '?').join(',');
   const rows = db
     .prepare(
-      `SELECT e.chunk_id, e.vector,
-              c.path, c.chunk_index, c.title, c.heading_path, c.text,
+      `SELECT c.id AS chunk_id, c.path, c.chunk_index, c.title, c.heading_path, c.text,
               c.start_line, c.end_line, c.content_hash,
               d.post_number, d.status, d.source, d.document_type, d.url,
               d.document_hash, d.indexed_at, d.canonical_path
-         FROM embeddings e
-         JOIN chunks    c ON c.id = e.chunk_id
+         FROM chunks    c
          JOIN documents d ON d.path = c.path
-        WHERE 1=1${filter.sql}`
+        WHERE c.id IN (${placeholders})${filter.sql}`
     )
-    .all(...filter.params);
+    .all(...top.map((t) => t.chunkId), ...filter.params);
 
-  if (rows.length === 0) return [];
-
-  const scored = rows.map((row) => {
-    const { vector, ...rest } = row;
-    return { ...rest, similarity: dot(queryVector, fromBlob(vector)) };
-  });
-  scored.sort((a, b) => b.similarity - a.similarity);
-  return scored.slice(0, opts.candidateLimit);
+  const byId = new Map(rows.map((row) => [row.chunk_id, row]));
+  const results = [];
+  for (const { chunkId, score } of top) {
+    const row = byId.get(chunkId);
+    if (row) results.push({ ...row, similarity: score });
+  }
+  return results;
 }
 
 /**
@@ -340,7 +422,9 @@ export function search({ db, query, queryVector = null, docsDir, options = {} })
   const shortTerm = shortTermSearch(db, query, opts);
   shortTerm.method = 'short_term';
 
-  const vector = vectorSearch(db, queryVector, opts);
+  // 識別子だけのクエリは完全一致が答え。意味的近傍を混ぜると薄まるので使わない
+  const identifierOnly = isPureIdentifierQuery(query);
+  const vector = identifierOnly ? [] : vectorSearch(db, queryVector, opts);
   vector.method = 'vector';
 
   const rankings = [keyword];
@@ -389,6 +473,7 @@ export function search({ db, query, queryVector = null, docsDir, options = {} })
       keywordCandidates: keyword.length,
       shortTermCandidates: shortTerm.length,
       vectorCandidates: vector.length,
+      identifierOnlyQuery: identifierOnly,
       vectorAvailable: vector.length > 0,
       elapsedMs: Number(Number(process.hrtime.bigint() - startedAt) / 1e6).toFixed(1),
     },

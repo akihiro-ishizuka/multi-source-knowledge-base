@@ -14,6 +14,7 @@ import {
   checkIndexStale,
   keywordSearch,
   shortTermSearch,
+  isPureIdentifierQuery,
   search,
 } from '../tools/lib/search-engine.js';
 import { openIndex, indexDocument, rebuildFts, resolveCanonicalPaths } from '../tools/lib/indexer.js';
@@ -273,4 +274,28 @@ test('埋め込みが無くても全文検索だけで動く', (t) => {
   const { results, diagnostics } = search({ db, query: 'sheetmetal', options: { tokenizer: 'trigram' } });
   assert.equal(diagnostics.vectorAvailable, false);
   assert.ok(results.length > 0);
+});
+
+// ---------------------------------------------------------------------------
+// 識別子だけのクエリの扱い
+// ---------------------------------------------------------------------------
+
+test('識別子だけのクエリを判別する', () => {
+  for (const q of ['#398', 'PySide6', 'shrink_clamp_bellow_overlap_mm', 'Selection.Search']) {
+    assert.equal(isPureIdentifierQuery(q), true, `${q} が識別子クエリと判定されない`);
+  }
+  for (const q of ['蛇腹の要件', 'CATIAの起動時間を短縮する', 'PySide6 の採用理由', '']) {
+    assert.equal(isPureIdentifierQuery(q), false, `${q} を識別子クエリと誤判定した`);
+  }
+});
+
+test('識別子だけのクエリではベクトル検索を使わない', (t) => {
+  const db = buildTestIndex(t);
+  // 埋め込みが無い索引なので queryVector を渡しても使われないことだけ確認する
+  const identifier = search({ db, query: 'sheetmetal', queryVector: new Float32Array(384), options: { tokenizer: 'trigram' } });
+  assert.equal(identifier.diagnostics.identifierOnlyQuery, true);
+  assert.equal(identifier.diagnostics.vectorCandidates, 0);
+
+  const natural = search({ db, query: '蛇腹の展開について', options: { tokenizer: 'trigram' } });
+  assert.equal(natural.diagnostics.identifierOnlyQuery, false);
 });
