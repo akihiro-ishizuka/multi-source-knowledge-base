@@ -83,6 +83,33 @@ function foldToDocuments(rows, limit = 10) {
   return out;
 }
 
+/**
+ * 直近の評価結果を読む（前回比の表示に使う）。
+ * 壊れたレポートは無視して、読めた中で最も新しいものを返す。
+ */
+export function loadPreviousEval(reportDir) {
+  let files;
+  try {
+    files = fs.readdirSync(reportDir).filter((f) => f.startsWith('eval-') && f.endsWith('.json'));
+  } catch {
+    return null;
+  }
+
+  const sorted = files
+    .map((f) => ({ file: f, path: path.join(reportDir, f) }))
+    .sort((a, b) => b.file.localeCompare(a.file));
+
+  for (const entry of sorted) {
+    try {
+      const report = JSON.parse(fs.readFileSync(entry.path, 'utf8'));
+      if (report.summary) return report;
+    } catch {
+      // 壊れたレポートは飛ばす
+    }
+  }
+  return null;
+}
+
 async function embedQuery(embed, model, query) {
   const [vector] = await embed([queryInput(query, model)]);
   return normalize(vector);
@@ -258,8 +285,30 @@ async function main() {
     console.log(`  ${r.id} ${line}  ${r.query.slice(0, 38)}`);
   }
 
+  // 前回の結果と比べて悪化を見つけられるようにする
   const reportDir = path.join(ROOT, 'reports', 'eval');
   fs.mkdirSync(reportDir, { recursive: true });
+
+  const previous = loadPreviousEval(reportDir);
+  if (previous) {
+    console.log('\n--- 前回比 ---');
+    console.log(`  前回: ${previous.generatedAt}`);
+    for (const m of methods) {
+      const before = previous.summary?.[m.key];
+      if (!before) {
+        console.log(`  ${m.label}: 前回は測定していません`);
+        continue;
+      }
+      const after = totals[m.key].recall5 / n;
+      const delta = after - before.recall5;
+      const mark = delta < -0.01 ? ' ⚠️ 悪化' : delta > 0.01 ? ' 改善' : '';
+      console.log(
+        `  ${m.label}: Recall@5 ${before.recall5.toFixed(3)} → ${after.toFixed(3)} ` +
+          `(${delta >= 0 ? '+' : ''}${delta.toFixed(3)})${mark}`
+      );
+    }
+  }
+
   const file = path.join(reportDir, `eval-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   fs.writeFileSync(
     file,
