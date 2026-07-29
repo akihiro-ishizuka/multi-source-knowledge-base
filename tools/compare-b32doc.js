@@ -34,7 +34,8 @@ import {
   DEFAULT_INDEX_PATH,
 } from './lib/indexer.js';
 import { keywordSearch } from './lib/search-engine.js';
-import { selectB32docTargets } from './lib/b32doc-filter.js';
+import { selectB32docTargets, extractedContent } from './lib/b32doc-filter.js';
+import { parseFrontmatter } from './lib/frontmatter.js';
 import { loadQueries, recallAtK, reciprocalRank } from './eval-search.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -87,17 +88,52 @@ function indexB32doc(db, targets) {
  * カタログの文書タイトルをクエリにし、その文書を正解とする方式で
  * 「その文書を引き当てられるか」を測る。方式間の比較には十分。
  */
-function buildReferenceQueries(targets, count = 40, catalogPaths = null) {
-  // 方式1のカタログに含まれる文書だけを対象にする。
-  // 3方式が同じ文書集合を持っていないと索引方式の比較にならない。
-  const pool = catalogPaths ? targets.filter((t) => catalogPaths.has(t.path)) : targets;
+/**
+ * 本文の内容で引くクエリを作る。
+ *
+ * タイトル検索だけで比べると、タイトル・要約を索引している方式1に有利になる。
+ * 「本文に書かれている内容を探す」問い方も測らないと方式の優劣を判断できない。
+ * 本文中の実際の文から語を取り出してクエリにする。
+ */
+function buildContentQueries(targets, indexedPaths, count = 40) {
+  const pool = targets.filter((t) => indexedPaths.has(t.path));
+  const step = Math.max(1, Math.floor(pool.length / count));
+  const queries = [];
+
+  for (let i = 0; i < pool.length && queries.length < count; i += step) {
+    const target = pool[i];
+    const extracted = extractedContent(parseFrontmatter(target.content).body);
+
+    // 見出し・箇条書き記号を除いた、十分な長さの本文行を選ぶ
+    const line = extracted
+      .split('\n')
+      .map((l) => l.replace(/^[#\-*>|\s]+/, '').trim())
+      .filter((l) => l.length >= 25 && l.length <= 120 && !/^[A-Za-z0-9_.\s]+$/.test(l))
+      .sort((a, b) => b.length - a.length)[0];
+
+    if (!line) continue;
+    queries.push({
+      id: `b32c-${queries.length + 1}`,
+      query: line.slice(0, 80),
+      relevant: [{ path: target.path }],
+    });
+  }
+  return queries;
+}
+
+function buildReferenceQueries(catalogEntries, indexedPaths, count = 40) {
+  // クエリはカタログのタイトルを使う。3方式が同じ文書・同じクエリを見ないと
+  // 索引方式の比較にならない（ファイル名を使うと方式1だけ不利になる）。
+  const pool = catalogEntries.filter((e) => indexedPaths.has(e.path) && String(e.title || '').trim().length >= 6);
   const step = Math.max(1, Math.floor(pool.length / count));
   const queries = [];
   for (let i = 0; i < pool.length && queries.length < count; i += step) {
-    const target = pool[i];
-    const title = String(target.title || '').trim();
-    if (title.length < 6) continue;
-    queries.push({ id: `b32-${queries.length + 1}`, query: title, relevant: [{ path: target.path }] });
+    const entry = pool[i];
+    queries.push({
+      id: `b32-${queries.length + 1}`,
+      query: String(entry.title).trim(),
+      relevant: [{ path: entry.path }],
+    });
   }
   return queries;
 }
@@ -165,20 +201,26 @@ async function main() {
   console.log(`   走査 ${scanned.toLocaleString()}件 → 索引対象 ${targets.length.toLocaleString()}件（${(scanMs / 1000).toFixed(1)}秒）`);
   console.log(`   除外: ${JSON.stringify(excluded)}\n`);
 
-  // 方式1のカタログに載っている文書だけを評価対象にする（3方式で母集団を揃える）
+  // 方式1のカタログを読む。評価クエリはここのタイトルを使い、
+  // 3方式が同じ文書・同じクエリを見るようにする。
   const catalogFile = path.join(ROOT, 'docs/knowledge/generated/b32doc/catalog/procedures-index.jsonl');
-  let catalogPaths = null;
-  if (fs.existsSync(catalogFile)) {
-    catalogPaths = new Set(
-      fs
+  const catalogEntries = fs.existsSync(catalogFile)
+    ? fs
         .readFileSync(catalogFile, 'utf8')
         .split('\n')
         .filter((line) => line.trim())
-        .map((line) => String(JSON.parse(line).path).replace(/^docs\//, ''))
-    );
-  }
-  const referenceQueries = buildReferenceQueries(targets, 40, catalogPaths);
-  console.log(`   B32doc 評価クエリ: ${referenceQueries.length}件（カタログのタイトルによる既知アイテム検索）\n`);
+        .map((line) => {
+          const entry = JSON.parse(line);
+          return { ...entry, path: String(entry.path).replace(/^docs\//, '') };
+        })
+    : [];
+
+  const indexedPaths = new Set(targets.map((t) => t.path));
+  const referenceQueries = buildReferenceQueries(catalogEntries, indexedPaths);
+  const contentQueries = buildContentQueries(targets, indexedPaths);
+  console.log(
+    `   B32doc 評価クエリ: タイトル ${referenceQueries.length}件 / 本文内容 ${contentQueries.length}件\n`
+  );
 
   const results = {};
 
@@ -204,6 +246,7 @@ async function main() {
       buildMs,
       sizeMb: dbSizeMb(jsonlPath),
       ...measure((q) => searchJsonlIndex(entries, q), referenceQueries),
+      content: measure((q) => searchJsonlIndex(entries, q), contentQueries),
       workImpact: 'なし（実務資料の索引と完全に分離されている）',
       updateOps: 'build_index.py を別途実行（Python・増分対応あり）',
     };
@@ -228,10 +271,8 @@ async function main() {
     chunks: refStatus.chunks,
     buildMs: refBuild.elapsedMs,
     sizeMb: dbSizeMb(referenceIndexPath),
-    ...measure(
-      (q) => keywordSearch(refDb, q, { tokenizer: TOKENIZER, candidateLimit: 20 }),
-      referenceQueries
-    ),
+    ...measure((q) => keywordSearch(refDb, q, { tokenizer: TOKENIZER, candidateLimit: 20 }), referenceQueries),
+    content: measure((q) => keywordSearch(refDb, q, { tokenizer: TOKENIZER, candidateLimit: 20 }), contentQueries),
     workImpact: 'なし（実務検索は別DBを引くため影響しない）',
     updateOps: 'build-index.js に対象を足すだけ（Node で完結）',
   };
@@ -261,6 +302,10 @@ async function main() {
     (q) => keywordSearch(combinedDb, q, { tokenizer: TOKENIZER, candidateLimit: 20 }),
     referenceQueries
   );
+  const combinedContent = measure(
+    (q) => keywordSearch(combinedDb, q, { tokenizer: TOKENIZER, candidateLimit: 20 }),
+    contentQueries
+  );
 
   // 実務クエリへのノイズを測る（B32doc を混ぜた索引で実務クエリを引く）
   const workOnCombined = measure(
@@ -284,6 +329,7 @@ async function main() {
     buildMs: combinedBuild.elapsedMs,
     sizeMb: dbSizeMb(combinedPath),
     ...combinedRef,
+    content: combinedContent,
     workImpact: {
       baselineRecall5: workBaseline.recall5,
       combinedRecall5: workOnCombined.recall5,
@@ -298,7 +344,8 @@ async function main() {
   console.log('='.repeat(78));
   console.log('B32doc 検索方式の実測比較');
   console.log('='.repeat(78));
-  console.log('方式                  文書数   チャンク   索引時間   DBサイズ  Recall@5   MRR   平均ms');
+  console.log('                          タイトル検索        本文内容検索');
+  console.log('方式                  文書数  索引時間  DBサイズ  R@5   MRR    R@5   MRR   平均ms');
   for (const key of ['jsonl', 'separate', 'combined']) {
     const r = results[key];
     if (r.error) {
@@ -307,12 +354,13 @@ async function main() {
     }
     console.log(
       r.label.padEnd(22) +
-        String(r.documents ?? '-').padStart(7) +
-        String(r.chunks ?? '-').padStart(10) +
-        (r.buildMs !== null ? (r.buildMs / 1000).toFixed(1) + '秒' : '-').padStart(10) +
+        String(r.documents ?? '-').padStart(6) +
+        (r.buildMs !== null ? (r.buildMs / 1000).toFixed(0) + '秒' : '-').padStart(9) +
         (r.sizeMb !== null ? r.sizeMb + 'MB' : '-').padStart(10) +
-        r.recall5.toFixed(3).padStart(9) +
+        r.recall5.toFixed(3).padStart(7) +
         r.mrr.toFixed(3).padStart(7) +
+        (r.content ? r.content.recall5.toFixed(3) : '-').padStart(7) +
+        (r.content ? r.content.mrr.toFixed(3) : '-').padStart(7) +
         r.avgMs.toFixed(1).padStart(8)
     );
   }

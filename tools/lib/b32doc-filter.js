@@ -51,6 +51,37 @@ export function extractedContent(body) {
 }
 
 /**
+ * `## Summary Keys` からタイトルと概要を取り出す。
+ *
+ * B32doc の frontmatter には title が無い（source_name などのみ）。
+ * 実際のタイトルは Summary Keys セクションに書かれている。
+ * これを拾わないと索引のタイトル欄がファイル名になり、
+ * タイトル一致のブーストも検索も機能しない。
+ */
+export function extractSummaryKeys(body) {
+  const lines = String(body || '').split('\n');
+  const start = lines.findIndex((line) => line.trim() === '## Summary Keys');
+  if (start === -1) return { title: null, summary: null };
+
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => SECTION_HEADERS.has(line.trim()));
+  const section = end === -1 ? rest : rest.slice(0, end);
+
+  let title = null;
+  let summary = null;
+  for (const line of section) {
+    const titleMatch = line.match(/^\s*-\s*タイトル:\s*(.*)$/);
+    if (titleMatch) {
+      title = titleMatch[1].trim() || null;
+      continue;
+    }
+    const summaryMatch = line.match(/^\s*-\s*概要:\s*(.*)$/);
+    if (summaryMatch) summary = summaryMatch[1].trim() || null;
+  }
+  return { title, summary };
+}
+
+/**
  * 索引対象かを判定する。
  * @returns {{indexable: boolean, reason: string|null}}
  */
@@ -132,9 +163,12 @@ export function selectB32docTargets(root, { docsDir, limit } = {}) {
         continue;
       }
 
+      // タイトルは Summary Keys から取る（frontmatter には無い）
+      const { title: summaryTitle } = extractSummaryKeys(body);
+
       targets.push({
         path: relPosix,
-        title: typeof data.title === 'string' ? data.title : path.basename(full, '.md'),
+        title: summaryTitle || (typeof data.title === 'string' ? data.title : path.basename(full, '.md')),
         source: 'manual',
         document_type: 'reference',
         status: 'active',
