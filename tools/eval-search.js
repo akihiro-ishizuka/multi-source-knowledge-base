@@ -23,7 +23,7 @@ import dotenv from 'dotenv';
 
 import { openIndex, indexStatus, DEFAULT_INDEX_PATH } from './lib/indexer.js';
 import { search, keywordSearch } from './lib/search-engine.js';
-import { DEFAULT_EMBEDDING_MODEL, normalize } from './lib/embeddings.js';
+import { DEFAULT_EMBEDDING_MODEL, createEmbedder, queryInput, normalize } from './lib/embeddings.js';
 
 dotenv.config();
 
@@ -83,9 +83,9 @@ function foldToDocuments(rows, limit = 10) {
   return out;
 }
 
-async function embedQuery(openai, model, query) {
-  const response = await openai.embeddings.create({ model, input: query });
-  return normalize(response.data[0].embedding);
+async function embedQuery(embed, model, query) {
+  const [vector] = await embed([queryInput(query, model)]);
+  return normalize(vector);
 }
 
 async function main() {
@@ -137,12 +137,20 @@ async function main() {
     });
   }
 
-  // ベクトル系を使う場合だけ OpenAI を用意する
-  let openai = null;
-  const needsEmbedding = methods.some((m) => m.key === 'vector' || m.key === 'legacy');
-  if (needsEmbedding && process.env.OPENAI_API_KEY) {
-    const { OpenAI } = await import('openai');
-    openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  // ベクトル系を使う場合だけ埋め込み器を用意する（索引に使ったモデルと同じものを使う）
+  let embed = null;
+  const embeddingModel = status.embeddingModel || DEFAULT_EMBEDDING_MODEL;
+  if (methods.some((m) => m.key === 'vector')) {
+    try {
+      console.log(`   クエリ埋め込みモデルを読み込んでいます: ${embeddingModel}`);
+      embed = await createEmbedder(embeddingModel);
+    } catch (error) {
+      skipped.push({ key: 'vector', reason: `埋め込み器を用意できません: ${error.message}` });
+      methods.splice(
+        methods.findIndex((m) => m.key === 'vector'),
+        1
+      );
+    }
   }
 
   const totals = {};
@@ -153,9 +161,9 @@ async function main() {
     const row = { id: q.id, query: q.query, type: q.type, results: {} };
 
     let queryVector = null;
-    if (openai && methods.some((m) => m.key === 'vector')) {
+    if (embed) {
       try {
-        queryVector = await embedQuery(openai, status.embeddingModel || DEFAULT_EMBEDDING_MODEL, q.query);
+        queryVector = await embedQuery(embed, embeddingModel, q.query);
       } catch (error) {
         row.embedError = error.message;
       }

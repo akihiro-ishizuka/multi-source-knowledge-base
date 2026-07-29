@@ -9,21 +9,124 @@
 
 import crypto from 'crypto';
 
-/** 既定の埋め込みモデル。設定で変えられるよう固定しない */
-export const DEFAULT_EMBEDDING_MODEL = process.env.KB_EMBEDDING_MODEL || 'text-embedding-3-small';
+/**
+ * 埋め込みモデルの定義。
+ *
+ * local はローカル CPU で動き課金が発生しない。openai は API 課金がある。
+ * e5 系は文書と質問で接頭辞を変える必要があるため、モデルごとに持たせる。
+ */
+export const EMBEDDING_MODELS = {
+  // e5 系はモデルの入力窓が 512 トークン。日本語はほぼ1文字1トークンなので
+  // それ以上渡してもモデル側で切り捨てられ、処理時間だけが伸びる。
+  // 実測: 2000文字 7.2件/秒 → 512文字 17.2件/秒（全件 120分 → 50分）
+  'Xenova/multilingual-e5-small': {
+    provider: 'local',
+    dimensions: 384,
+    passagePrefix: 'passage: ',
+    queryPrefix: 'query: ',
+    maxInputChars: 512,
+  },
+  'Xenova/multilingual-e5-base': {
+    provider: 'local',
+    dimensions: 768,
+    passagePrefix: 'passage: ',
+    queryPrefix: 'query: ',
+    maxInputChars: 512,
+  },
+  'text-embedding-3-small': {
+    provider: 'openai',
+    dimensions: 1536,
+    passagePrefix: '',
+    queryPrefix: '',
+    maxInputChars: 16000,
+  },
+  'text-embedding-3-large': {
+    provider: 'openai',
+    dimensions: 3072,
+    passagePrefix: '',
+    queryPrefix: '',
+    maxInputChars: 16000,
+  },
+};
+
+/**
+ * 既定の埋め込みモデル。
+ * 課金を伴わないローカルモデルを既定にする（OpenAI を使う場合は明示指定する）。
+ */
+export const DEFAULT_EMBEDDING_MODEL =
+  process.env.KB_EMBEDDING_MODEL || 'Xenova/multilingual-e5-small';
+
+export function modelConfig(model) {
+  return (
+    EMBEDDING_MODELS[model] || {
+      provider: model.startsWith('text-embedding-') ? 'openai' : 'local',
+      dimensions: null,
+      passagePrefix: '',
+      queryPrefix: '',
+      maxInputChars: 2000,
+    }
+  );
+}
 
 /** 埋め込みに与える入力テキストを作る（見出し文脈を含めて意味を補強する） */
-export function embeddingInput(chunk) {
+export function embeddingInput(chunk, model = DEFAULT_EMBEDDING_MODEL) {
+  const config = modelConfig(model);
   const parts = [];
   if (chunk.title) parts.push(chunk.title);
   if (chunk.heading_path) parts.push(chunk.heading_path);
   parts.push(chunk.text);
-  return parts.join('\n');
+  const body = parts.join('\n').slice(0, config.maxInputChars);
+  return config.passagePrefix + body;
 }
 
-/** 再埋め込みの要否を決めるためのハッシュ */
+/** 検索クエリ側の入力を作る（e5 系は文書と接頭辞が異なる） */
+export function queryInput(query, model = DEFAULT_EMBEDDING_MODEL) {
+  const config = modelConfig(model);
+  return config.queryPrefix + String(query).slice(0, config.maxInputChars);
+}
+
+/** 再埋め込みの要否を決めるためのハッシュ（モデルが変われば作り直す） */
 export function embeddingInputHash(chunk, model) {
-  return crypto.createHash('sha256').update(`${model}\n${embeddingInput(chunk)}`, 'utf8').digest('hex');
+  return crypto.createHash('sha256').update(`${model}\n${embeddingInput(chunk, model)}`, 'utf8').digest('hex');
+}
+
+/**
+ * 埋め込みを作る関数を用意する。
+ *
+ * local: transformers.js で CPU 推論する。課金は発生しない。
+ *        初回はモデル（約100MB）を取得するため時間がかかる。
+ * openai: API を呼ぶ。課金が発生する。
+ *
+ * @returns {(texts: string[]) => Promise<number[][]>}
+ */
+export async function createEmbedder(model = DEFAULT_EMBEDDING_MODEL) {
+  const config = modelConfig(model);
+
+  if (config.provider === 'local') {
+    const { pipeline } = await import('@huggingface/transformers');
+    const extractor = await pipeline('feature-extraction', model, { dtype: 'q8' });
+
+    return async (texts) => {
+      const output = await extractor(texts, { pooling: 'mean', normalize: true });
+      const [count, dimensions] = output.dims;
+      const vectors = [];
+      for (let i = 0; i < count; i++) {
+        vectors.push(Array.from(output.data.slice(i * dimensions, (i + 1) * dimensions)));
+      }
+      return vectors;
+    };
+  }
+
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error('OPENAI_API_KEY が設定されていません');
+  }
+  const { OpenAI } = await import('openai');
+  const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+  return async (texts) => {
+    const response = await openai.embeddings.create({ model, input: texts });
+    return response.data.map((d) => d.embedding);
+  };
 }
 
 /** ベクトルを L2 正規化する（検索時の類似度計算を内積だけにするため） */
@@ -77,7 +180,7 @@ export function selectChunksToEmbed(db, model, limit) {
   for (const row of rows) {
     const inputHash = embeddingInputHash(row, model);
     if (row.existing_hash === inputHash && row.existing_model === model) continue;
-    pending.push({ id: row.id, input: embeddingInput(row), inputHash });
+    pending.push({ id: row.id, input: embeddingInput(row, model), inputHash });
     if (Number.isFinite(limit) && limit > 0 && pending.length >= limit) break;
   }
   return pending;

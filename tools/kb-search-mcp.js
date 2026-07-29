@@ -26,7 +26,7 @@ import { fileURLToPath } from 'url';
 import { openIndex, indexStatus, DEFAULT_INDEX_PATH } from './lib/indexer.js';
 import { search } from './lib/search-engine.js';
 import { parseFrontmatter, hashBody } from './lib/frontmatter.js';
-import { DEFAULT_EMBEDDING_MODEL, normalize } from './lib/embeddings.js';
+import { DEFAULT_EMBEDDING_MODEL, createEmbedder, queryInput, normalize } from './lib/embeddings.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS_DIR = path.join(ROOT, 'docs');
@@ -53,16 +53,24 @@ function fail(message) {
   return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: message }, null, 2) }], isError: true };
 }
 
-/** ベクトル検索を使えるならクエリを埋め込む。使えなければ null（全文検索のみで動く） */
+/**
+ * ベクトル検索を使えるならクエリを埋め込む。使えなければ null（全文検索のみで動く）。
+ *
+ * 索引に使ったモデルと同じモデルで埋め込む必要がある。
+ * ローカルモデルは初回読み込みに時間がかかるため、プロセス内で使い回す。
+ */
+let cachedEmbedder = null;
 async function embedQuery(query) {
   const status = indexStatus(getDb());
-  if (status.embeddedChunks === 0 || !process.env.OPENAI_API_KEY) return null;
+  if (status.embeddedChunks === 0) return null;
+
+  const model = status.embeddingModel || DEFAULT_EMBEDDING_MODEL;
   try {
-    const { OpenAI } = await import('openai');
-    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    const model = status.embeddingModel || DEFAULT_EMBEDDING_MODEL;
-    const response = await openai.embeddings.create({ model, input: query });
-    return normalize(response.data[0].embedding);
+    if (!cachedEmbedder || cachedEmbedder.model !== model) {
+      cachedEmbedder = { model, embed: await createEmbedder(model) };
+    }
+    const [vector] = await cachedEmbedder.embed([queryInput(query, model)]);
+    return normalize(vector);
   } catch (error) {
     console.error(`[kb-search] クエリの埋め込みに失敗（全文検索のみで続行）: ${error.message}`);
     return null;
