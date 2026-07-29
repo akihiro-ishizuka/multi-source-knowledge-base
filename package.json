@@ -20,6 +20,7 @@
     "eval": "node tools/eval-search.js",
     "verify": "node tools/verify-integrity.js",
     "duplicates": "node tools/find-duplicates.js",
+    "contradictions": "node tools/check-contradictions.js",
     "backfill": "node tools/backfill-metadata.js",
     "dev": "concurrently \"npm run ui\" \"npm run chat\"",
     "test": "node --test \"test/**/*.test.js\""
