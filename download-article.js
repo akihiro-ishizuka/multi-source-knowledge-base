@@ -519,6 +519,10 @@ async function main() {
     ? args[outputDirIndex + 1]
     : 'docs';
 
+  // エラー時にもレポートを残せるよう、実行中のサマリを main スコープで保持する
+  let activeSummary = null;
+  let activeSummaryLabel = null;
+
   // 差分同期のオプション
   const syncOptions = {
     force: args.includes('--force'),
@@ -542,6 +546,7 @@ async function main() {
 
       console.log(`📥 記事 #${postNumber} をダウンロード中...\n`);
       const summary = newSyncSummary('esa');
+      activeSummary = summary;
       summary.command = process.argv.slice(1);
       summary.options = { outputDir, ...syncOptions };
       // 1件取得は全件同期ではないので、欠落判定の前提を満たさない
@@ -550,7 +555,8 @@ async function main() {
       const response = await getPost(postNumber);
       recordSyncResult(summary, await savePost(response, outputDir, syncOptions));
 
-      finishSync(summary, `post-${postNumber}`, syncOptions);
+      activeSummaryLabel = `post-${postNumber}`;
+      finishSync(summary, activeSummaryLabel, syncOptions);
 
     } else if (args.includes('--category') || args.includes('-c')) {
       // カテゴリパスでダウンロード
@@ -573,6 +579,8 @@ async function main() {
       ];
 
       const summary = newSyncSummary('esa');
+      activeSummary = summary;
+      activeSummaryLabel = categoryPath; // 失敗時のレポート名にも使う
       summary.command = process.argv.slice(1);
       summary.options = { outputDir, category: categoryPath, ...syncOptions };
 
@@ -599,7 +607,8 @@ async function main() {
         // 0件でも「カテゴリごと消えた」とは判定しない（設計原則5）
         summary.fullSyncSucceeded = listingSucceeded;
         summary.note = '一覧が0件でした。カテゴリ名の誤りの可能性があるため欠落判定は行いません';
-        finishSync(summary, categoryPath, syncOptions);
+        activeSummaryLabel = categoryPath;
+      finishSync(summary, categoryPath, syncOptions);
         return;
       }
 
@@ -620,6 +629,7 @@ async function main() {
       }
 
       console.log(`✅ 合計 ${allPosts.length}件の記事を処理しました`);
+      activeSummaryLabel = categoryPath;
       finishSync(summary, categoryPath, syncOptions);
 
     } else if (args.includes('--search') || args.includes('-s')) {
@@ -629,6 +639,7 @@ async function main() {
 
       console.log(`🔍 記事を検索中: "${query}"\n`);
       const summary = newSyncSummary('esa');
+      activeSummary = summary;
       summary.command = process.argv.slice(1);
       summary.options = { outputDir, query, ...syncOptions };
       // 検索結果は全件一覧ではないので、欠落判定の前提を満たさない
@@ -639,7 +650,8 @@ async function main() {
 
       if (posts.length === 0) {
         console.log('⚠️  記事が見つかりませんでした');
-        finishSync(summary, `search-${query}`, syncOptions);
+        activeSummaryLabel = `search-${query}`;
+      finishSync(summary, activeSummaryLabel, syncOptions);
         return;
       }
 
@@ -650,7 +662,8 @@ async function main() {
       }
 
       console.log(`✅ 合計 ${posts.length}件の記事を処理しました`);
-      finishSync(summary, `search-${query}`, syncOptions);
+      activeSummaryLabel = `search-${query}`;
+      finishSync(summary, activeSummaryLabel, syncOptions);
 
     } else {
       // 使用方法を表示
@@ -673,8 +686,23 @@ async function main() {
     }
   } catch (error) {
     console.error('❌ エラー:', error.message);
-    if (error.stack) {
+    if (process.env.DEBUG && error.stack) {
       console.error(error.stack);
+    }
+
+    // API 失敗でもレポートを残す。
+    // 「全件同期が正常終了していない」ことを記録しておかないと、
+    // 次回の欠落判定が不完全な一覧を前提にしてしまう（設計原則5）。
+    if (activeSummary) {
+      activeSummary.fullSyncSucceeded = false;
+      activeSummary.finishedAt = new Date().toISOString();
+      recordSyncResult(activeSummary, { path: null, action: 'error', error: error.message });
+      try {
+        const reportPath = writeSyncReport(activeSummary, { label: activeSummaryLabel || 'error' });
+        console.error(`   レポート: ${path.relative(__dirname, reportPath).replace(/\\/g, '/')}`);
+      } catch {
+        /* レポート出力の失敗で終了コードを変えない */
+      }
     }
     process.exit(1);
   }

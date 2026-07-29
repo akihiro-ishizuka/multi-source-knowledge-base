@@ -32,11 +32,14 @@
 │   ├── metadata-schema.js   # メタデータスキーマと由来推定
 │   ├── sync-state.js        # sync-state DB（機械管理情報）
 │   └── doc-record.js        # ダウンローダから DB へ記録する補助
+│   ├── sync-planner.js      # 差分同期の判定ロジック（純粋関数）
+│   └── sync-report.js       # 同期結果レポートの出力
 ├── tools/backfill-metadata.js  # 既存文書へのメタデータ補完
 ├── tools/verify-integrity.js   # ローカル編集検知・取得元更新検知
 ├── test/                    # テスト（node --test）
 ├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
 ├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
+├── data/git-cache/          # Gitリポジトリのクローン保持先（差分取得用、.gitignore対象）
 ├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
 ├── env.example.txt          # 環境変数のサンプル
@@ -584,6 +587,58 @@ node tools/verify-integrity.js --check-source esa
 ```bash
 npm test
 ```
+
+## 差分同期
+
+すべてのソースで「取得元が変わったか」と「ローカルが編集されたか」を突き合わせ、必要なときだけ書き込みます。
+
+|  | ローカル未編集 | ローカル編集あり |
+| --- | --- | --- |
+| **取得元 未変更** | `unchanged`（書かない） | `local_modified`（**上書きしない**） |
+| **取得元 更新** | `update`（書く） | `conflict`（**自動上書きしない**） |
+
+判断材料が足りないときは書かない側に倒します（記録が無い既存ファイルは `adopt`、本文ハッシュが未記録なら `unknown_local`）。
+
+`conflict` を取得元で上書きしたい場合だけ `--force` を付けます。
+
+### ソース別の仕組み
+
+| ソース | 変更検知 | 備考 |
+| --- | --- | --- |
+| esa | `body_md` の本文ハッシュ（無ければ `updated_at`） | 生成結果が既存と同一なら書かない |
+| Web | ETag / Last-Modified による条件付きGET → 本文ハッシュ | 304 のときは保存済み Markdown からリンクを辿ってクロールを継続 |
+| Git | `data/git-cache/<name>/` に保持したクローンを shallow fetch | 内容比較で反映。上流から消えたファイルのみ削除 |
+
+```bash
+# esa: 差分同期（--dry-run で書き込まずに判定だけ確認できる）
+node download-article.js --category "設計効率化/メモ" --output-dir docs/設計効率化メモ --dry-run
+node download-article.js --category "設計効率化/メモ" --output-dir docs/設計効率化メモ
+
+# Web: 条件付きGET
+node download-web.js https://example.com --output-dir docs/example
+
+# Git: キャッシュ経由の差分反映
+node download-git.js https://github.com/user/repo --output-dir docs/repo
+
+# 競合を取得元で上書きする
+node download-article.js --category "..." --output-dir "..." --force
+```
+
+同期結果は `reports/sync/` に JSON で残ります（`added` / `updated` / `skipped` / `conflict` / `missing` / `error` と、各文書の判定理由・実行時の指定）。MCP 経由で実行した場合は応答の `sync` に同じ集計が入ります。
+
+### 削除の判定について
+
+**取得元一覧に無いことを削除と判定しません。** API 失敗・ページネーション漏れ・カテゴリ移動・権限変更・WIP 変化のいずれでも同じ症状になるためです。
+
+`sync_status: source_missing` にするのは次の 3 条件をすべて満たしたときだけです。
+
+1. 全件同期が正常終了している
+2. 連続不在回数が閾値以上（既定 3 回、`KB_MISSING_THRESHOLD` で変更可）
+3. 記事ID個別取得でも取得できない
+
+この場合でも業務状態 `status` は変更しません（`deprecated` にするかは人間の判断）。
+
+`--post` / `--search` は全件一覧ではないため、欠落判定の前提を満たさないものとして記録されます（`fullSyncSucceeded: false`）。
 
 ## docs/ の扱いと履歴について
 
