@@ -17,7 +17,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { spawn } from 'child_process';
-import { stat } from 'fs/promises';
+import { stat, readdir, readFile } from 'fs/promises';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -225,12 +225,92 @@ function runScript(script, args, timeoutMs) {
   });
 }
 
-// 応答契約: {ok, exitCode, command, outputDir?, stdoutTail, stderrTail, error?}
+const SYNC_REPORT_DIR = join(ROOT, 'reports', 'sync');
+
+/**
+ * 実行後に新しく作られた同期レポートを読み、差分サマリを組み立てる。
+ *
+ * ダウンローダは stdout に人間向けの行を出すだけなので、
+ * エージェントが件数を数えられるよう構造化した差分を応答に載せる。
+ *
+ * @param {number} since 実行開始時刻（ミリ秒）。これ以降に作られたレポートだけを見る
+ */
+async function collectSyncSummary(since) {
+  let files;
+  try {
+    files = await readdir(SYNC_REPORT_DIR);
+  } catch {
+    return null; // レポートが無い（旧挙動のスクリプトや失敗時）
+  }
+
+  const reports = [];
+  for (const name of files) {
+    if (!name.endsWith('.json')) continue;
+    const file = join(SYNC_REPORT_DIR, name);
+    try {
+      const info = await stat(file);
+      if (info.mtimeMs < since) continue;
+      reports.push(JSON.parse(await readFile(file, 'utf8')));
+    } catch {
+      // 壊れたレポートは無視する
+    }
+  }
+  if (reports.length === 0) return null;
+
+  const totals = { added: 0, updated: 0, skipped: 0, conflict: 0, missing: 0, error: 0 };
+  const conflicts = [];
+  const missing = [];
+  const errors = [];
+  let fullSyncSucceeded = true;
+
+  for (const report of reports) {
+    for (const key of Object.keys(totals)) totals[key] += report.totals?.[key] || 0;
+    if (report.fullSyncSucceeded === false) fullSyncSucceeded = false;
+
+    for (const item of report.items || []) {
+      if (item.action === 'conflict') conflicts.push(item.path);
+      else if (item.action === 'missing') missing.push({ path: item.path, reason: item.reason });
+      else if (item.action === 'error') errors.push({ path: item.path, error: item.error });
+    }
+  }
+
+  return {
+    totals,
+    fullSyncSucceeded,
+    // 一覧が長くなりすぎないよう先頭のみ。全量はレポートファイルにある
+    conflicts: conflicts.slice(0, 20),
+    conflictsTotal: conflicts.length,
+    missingCandidates: missing.slice(0, 20),
+    missingCandidatesTotal: missing.length,
+    errors: errors.slice(0, 20),
+    errorsTotal: errors.length,
+    reports: reports.map((r) => ({
+      source: r.source,
+      commitBefore: r.commitBefore ?? undefined,
+      commitAfter: r.commitAfter ?? undefined,
+      fileChanges: r.fileChanges ?? undefined,
+      deletedFiles: r.deletedFiles?.slice(0, 20) ?? undefined,
+    })),
+    note:
+      'conflict は取得元更新とローカル編集が重なったため上書きしていません。' +
+      'missing は取得元一覧に無かっただけで削除確定ではありません。',
+  };
+}
+
+// 応答契約: {ok, exitCode, command, outputDir?, sync?, stdoutTail, stderrTail, error?}
 function toResult(r, extra = {}) {
   return {
     content: [{ type: 'text', text: JSON.stringify({ ...r, ...extra }, null, 2) }],
     isError: !r.ok,
   };
+}
+
+/** ダウンローダを実行し、生成された同期レポートから差分サマリを付けて返す */
+async function runWithSyncSummary(script, args, kind, extra = {}) {
+  const startedAt = Date.now();
+  const r = await runScript(script, args, timeoutFor(kind));
+  const sync = await collectSyncSummary(startedAt);
+  return toResult(r, { ...extra, ...(sync ? { sync } : {}) });
 }
 
 function errorResult(message) {
@@ -329,8 +409,7 @@ server.registerTool(
       type === 'esa' ? `docs/${safeName(batch)}`
       : type === 'web' ? (cfg.outputDir || `docs/${safeName(batch)}`)
       : gitOutputDir(cfg.repository || '', cfg.outputDir);
-    const r = await runScript('download-batch.js', [batch], timeoutFor('batch'));
-    return toResult(r, { outputDir, batchType: type });
+    return runWithSyncSummary('download-batch.js', [batch], 'batch', { outputDir, batchType: type });
   })
 );
 
@@ -348,8 +427,7 @@ server.registerTool(
   async ({ post, outputDir }) => withLock('download_esa_post', async () => {
     const args = ['--post', String(post)];
     if (outputDir) args.push('--output-dir', outputDir);
-    const r = await runScript('download-article.js', args, timeoutFor('esa'));
-    return toResult(r, { outputDir: outputDir || 'docs' });
+    return runWithSyncSummary('download-article.js', args, 'esa', { outputDir: outputDir || 'docs' });
   })
 );
 
@@ -359,7 +437,9 @@ server.registerTool(
     description:
       'esa のカテゴリ配下の記事を一括ダウンロードする（download-article.js --category）。' +
       '.env の ESA_TEAM_NAME / ESA_ACCESS_TOKEN が必要。' +
-      '注意: ヒット0件でも ok:true / exitCode 0 になるため、件数は stdoutTail で確認すること。',
+      '差分同期: 未変更の記事は上書きしない。ローカル編集があれば conflict として上書きを見送る。' +
+      '件数は応答の sync.totals（added/updated/skipped/conflict/missing/error）で確認すること' +
+      '（ヒット0件でも ok:true / exitCode 0 になる）。',
     inputSchema: {
       category: z.string().min(1).describe('esa カテゴリパス（例: 設計効率化/三桜工業様/蛇腹形状の自動設計）'),
       outputDir: z.string().optional().describe('出力先ディレクトリ（既定 docs）'),
@@ -368,8 +448,7 @@ server.registerTool(
   async ({ category, outputDir }) => withLock('download_esa_category', async () => {
     const args = ['--category', category];
     if (outputDir) args.push('--output-dir', outputDir);
-    const r = await runScript('download-article.js', args, timeoutFor('esa'));
-    return toResult(r, { outputDir: outputDir || 'docs' });
+    return runWithSyncSummary('download-article.js', args, 'esa', { outputDir: outputDir || 'docs' });
   })
 );
 
@@ -379,7 +458,9 @@ server.registerTool(
     description:
       'esa を検索クエリでヒットした記事を一括ダウンロードする（download-article.js --search）。' +
       '.env の ESA_TEAM_NAME / ESA_ACCESS_TOKEN が必要。' +
-      '注意: ヒット0件でも ok:true / exitCode 0 になるため、件数は stdoutTail で確認すること。',
+      '差分同期: 未変更の記事は上書きしない。ローカル編集があれば conflict として上書きを見送る。' +
+      '件数は応答の sync.totals（added/updated/skipped/conflict/missing/error）で確認すること' +
+      '（ヒット0件でも ok:true / exitCode 0 になる）。',
     inputSchema: {
       query: z.string().min(1).describe('esa 検索クエリ'),
       outputDir: z.string().optional().describe('出力先ディレクトリ（既定 docs）'),
@@ -388,8 +469,7 @@ server.registerTool(
   async ({ query, outputDir }) => withLock('download_esa_search', async () => {
     const args = ['--search', query];
     if (outputDir) args.push('--output-dir', outputDir);
-    const r = await runScript('download-article.js', args, timeoutFor('esa'));
-    return toResult(r, { outputDir: outputDir || 'docs' });
+    return runWithSyncSummary('download-article.js', args, 'esa', { outputDir: outputDir || 'docs' });
   })
 );
 
@@ -398,7 +478,8 @@ server.registerTool(
   {
     description:
       'Web ページを再帰クロールして Markdown 化し保存する（download-web.js）。最長30分ブロックする。' +
-      '既存ファイルは上書きされない。',
+      '差分同期: ETag / Last-Modified による条件付きGETで未変更ページは取得も上書きもしない。' +
+      'ローカルで編集されたファイルは上書きせず conflict として応答の sync に報告する。',
     inputSchema: {
       url: z.string().min(1).describe('開始 URL（http/https）'),
       outputDir: z.string().optional().describe('出力先ディレクトリ（既定 docs）'),
@@ -420,8 +501,7 @@ server.registerTool(
       '--delay', String(delay ?? 1000),
       '--concurrency', String(concurrency ?? 5),
     ];
-    const r = await runScript('download-web.js', args, timeoutFor('web'));
-    return toResult(r, { outputDir: dir });
+    return runWithSyncSummary('download-web.js', args, 'web', { outputDir: dir });
   })
 );
 
@@ -429,8 +509,10 @@ server.registerTool(
   'download_git',
   {
     description:
-      'Git リポジトリを --depth 1 でクローンして docs/ 配下に配置する（download-git.js）。' +
-      '注意: 出力先の既存フォルダは削除されて置き換わる。outputDir が "docs" 始まりでない場合は docs/ が前置される。' +
+      'Git リポジトリを取得して docs/ 配下に反映する（download-git.js）。' +
+      '差分同期: data/git-cache/ にクローンを保持し、2回目以降は shallow fetch で差分だけ反映する。' +
+      '内容が同じファイルには触れず、上流から消えたファイルだけを削除して応答の sync に一覧を返す。' +
+      'outputDir が "docs" 始まりでない場合は docs/ が前置される。' +
       'プライベートリポジトリは .env の GIT_TOKEN 等が必要。',
     inputSchema: {
       repository: z.string().min(1).describe('リポジトリ URL（https:// または git@ 形式）'),
@@ -443,8 +525,7 @@ server.registerTool(
     const args = [repository];
     if (branch) args.push('--branch', branch);
     if (outputDir) args.push('--output-dir', outputDir);
-    const r = await runScript('download-git.js', args, timeoutFor('git'));
-    return toResult(r, { outputDir: gitOutputDir(repository, outputDir) });
+    return runWithSyncSummary('download-git.js', args, 'git', { outputDir: gitOutputDir(repository, outputDir) });
   })
 );
 
