@@ -13,7 +13,6 @@
 ├── bk/                      # バックアップ・一時ファイル（.gitignore対象）
 ├── data/                    # ランタイムデータ（ベクトルDB等、.gitignore対象）
 ├── scripts/                 # VBA管理スクリプト
-├── tools/                   # 開発支援ツール
 ├── public/                  # Web UI用の静的ファイル
 │   ├── index.html           # 統合管理画面（バッチ管理・フォルダ管理・AIチャット）
 │   └── chat.html            # Knowledge Base Chat UI（旧版、非推奨）
@@ -27,28 +26,31 @@
 ├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
 ├── vector-search.js         # ベクトル検索エンジン
 ├── local-docs-search.js     # ローカルドキュメント検索
-├── tools/lib/               # 共通モジュール
-│   ├── frontmatter.js       # frontmatter 読み書き（本文・改行コードを変えない）
-│   ├── metadata-schema.js   # メタデータスキーマと由来推定
-│   ├── sync-state.js        # sync-state DB（機械管理情報）
-│   └── doc-record.js        # ダウンローダから DB へ記録する補助
-│   ├── sync-planner.js      # 差分同期の判定ロジック（純粋関数）
-│   └── sync-report.js       # 同期結果レポートの出力
-│   ├── chunker.js           # Markdown 構造を保持したチャンク分割
-│   ├── indexer.js           # 検索索引の構築
-│   ├── search-engine.js     # 統合検索（RRF + ブースト + 重複排除）
-│   └── embeddings.js        # 埋め込みの生成・保存形式
-├── tools/build-index.js        # 検索索引の構築
-├── tools/embed-index.js        # 埋め込み生成（課金あり）
-├── tools/eval-search.js        # 検索品質の評価
-├── tools/kb-search-mcp.js      # 検索 MCP サーバー
-├── tools/backfill-metadata.js  # 既存文書へのメタデータ補完
-├── tools/verify-integrity.js   # ローカル編集検知・取得元更新検知
+├── tools/
+│   ├── lib/                 # 共通モジュール
+│   │   ├── frontmatter.js   # frontmatter 読み書き（本文・改行コードを変えない）
+│   │   ├── metadata-schema.js  # メタデータスキーマと由来推定
+│   │   ├── sync-state.js    # sync-state DB（機械管理情報）
+│   │   ├── doc-record.js    # ダウンローダから DB へ記録する補助
+│   │   ├── sync-planner.js  # 差分同期の判定ロジック（純粋関数）
+│   │   ├── sync-report.js   # 同期結果レポートの出力
+│   │   ├── chunker.js       # Markdown 構造を保持したチャンク分割
+│   │   ├── indexer.js       # 検索索引の構築
+│   │   ├── search-engine.js # 統合検索（RRF + ブースト + 重複排除）
+│   │   └── embeddings.js    # 埋め込みの生成・保存形式
+│   ├── backfill-metadata.js # 既存文書へのメタデータ補完
+│   ├── verify-integrity.js  # ローカル編集検知・取り残し検出
+│   ├── build-index.js       # 検索索引の構築
+│   ├── embed-index.js       # 埋め込み生成（課金あり）
+│   ├── eval-search.js       # 検索品質の評価
+│   ├── compare-tokenizers.js   # FTS5 tokenizer の実測比較
+│   ├── kb-download-mcp.js   # ダウンロード MCP サーバー
+│   └── kb-search-mcp.js     # 検索 MCP サーバー
 ├── test/                    # テスト（node --test）
-├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
+├── eval/queries.jsonl       # 検索評価クエリ
+├── data/vector-db.sqlite    # 旧ベクトルDB（Stage 3 評価完了まで保持）
 ├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
 ├── data/kb-index.sqlite     # 検索索引（自動生成、.gitignore対象）
-├── eval/queries.jsonl       # 検索評価クエリ
 ├── data/git-cache/          # Gitリポジトリのクローン保持先（差分取得用、.gitignore対象）
 ├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
@@ -170,8 +172,8 @@ node download-git.js git@github.com:user/repo.git --output-dir docs/my-repo
 
 - HTTPS/SSH URL対応
 - 認証情報の自動設定（.envファイルから）
-- 既存ディレクトリの自動削除・更新
-- Shallow clone（`--depth 1`）で高速化
+- `data/git-cache/` にクローンを保持し、2回目以降は shallow fetch で差分のみ反映
+- 内容が同じファイルには触れず、上流から消えたファイルだけを削除（全削除→再クローンは廃止）
 
 **認証設定（プライベートリポジトリの場合）:**
 
@@ -209,7 +211,7 @@ node download-web.js https://example.com/docs --output-dir docs --max-depth 3 --
 - 指定したURLから開始して、同じドメイン内のリンクを再帰的にダウンロード
 - HTMLをMarkdown形式に自動変換
 - フロントマター（メタデータ）を自動生成
-- 既存ファイルの上書き防止
+- ETag / Last-Modified による条件付きGET（未変更ページは取得も上書きもしない）
 - 相対URLを絶対URLに自動変換
 
 #### 7. 定義済みバッチで一括ダウンロード（バッチ機能）
