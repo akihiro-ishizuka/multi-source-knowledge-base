@@ -27,7 +27,17 @@
 ├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
 ├── vector-search.js         # ベクトル検索エンジン
 ├── local-docs-search.js     # ローカルドキュメント検索
+├── tools/lib/               # 共通モジュール
+│   ├── frontmatter.js       # frontmatter 読み書き（本文・改行コードを変えない）
+│   ├── metadata-schema.js   # メタデータスキーマと由来推定
+│   ├── sync-state.js        # sync-state DB（機械管理情報）
+│   └── doc-record.js        # ダウンローダから DB へ記録する補助
+├── tools/backfill-metadata.js  # 既存文書へのメタデータ補完
+├── tools/verify-integrity.js   # ローカル編集検知・取得元更新検知
+├── test/                    # テスト（node --test）
 ├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
+├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
+├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
 ├── env.example.txt          # 環境変数のサンプル
 └── README.md
@@ -504,6 +514,102 @@ node -e "import('./vector-search.js').then(m => m.indexAllDocuments(true))"
 ```
 
 Web UIからもインデックス化が可能です（フォルダ単位でのインデックス化も対応）。
+
+## 文書メタデータと同期状態の管理
+
+### 二層構造
+
+文書に関する情報は、置き場所を 2 つに分けています。
+
+| 置き場所 | 内容 | 理由 |
+| --- | --- | --- |
+| Markdown の frontmatter | 人間が読んで意味のある属性（`source` / `managed_by` / `document_type` / `status` など） | Cursor で開いたときにその場で分かる |
+| `data/sync-state.sqlite` | 機械管理情報（本文ハッシュ・取得日時・ETag・欠落カウント・埋め込み情報など） | frontmatter に書くと差分が汚れ、人間が読む意味も無い |
+
+**業務状態と同期状態は別物として扱います。**
+
+- `status`（`active` / `deprecated` / `archived`）は**人間が決める業務状態**。同期処理は変更しません。
+- `sync_status`（`synced` / `modified_local` / `conflict` / `source_missing` / `error`）は**同期処理が決める状態**で、DB 側にのみ持ちます。
+
+### frontmatter のキー
+
+```yaml
+source: esa | web | git | manual          # 文書の由来
+managed_by: esa-sync | web-sync | git-sync | human   # 誰がこのファイルを管理するか
+document_type: meeting | specification | knowledge | memo | reference
+status: active | deprecated | archived     # 業務状態（人間が決める）
+```
+
+`managed_by: human` の文書は自動同期の対象外です。それ以外は同期で上書きされる可能性があります。
+
+### 既存文書へのメタデータ補完
+
+```bash
+# 1. まず dry-run で分類結果と根拠を確認する（ファイルにも DB にも書き込まない）
+node tools/backfill-metadata.js --dry-run
+
+# 2. 内容を確認したうえで適用する（バックアップの併用を強く推奨）
+node tools/backfill-metadata.js --apply --backup-dir bk/backfill-20260729
+
+# 対象を絞る
+node tools/backfill-metadata.js --dry-run --include チーム内定例 --exclude Archived
+```
+
+書き込まれるのは `source` / `managed_by` / `document_type` / `status` の 4 キーだけで、**本文と既存キーは 1 バイトも変更しません**（書き込み後に読み直して本文ハッシュを照合し、一致しなければ自動で元に戻します）。
+
+既定では次を書き換え対象から外し、DB 側にだけ記録します。
+
+- `docs/knowledge/B32doc` / `docs/knowledge/catiadoc` / `docs/knowledge/generated`（参照コーパス。実務資料と分けるため）
+- git バッチの出力先（次回クローンで消えるうえ、上流リポジトリの内容と乖離するため）
+
+### 整合性の検査
+
+```bash
+# ローカル編集の検知（DB の sync_status も更新する）
+node tools/verify-integrity.js
+
+# 検査のみ（DB を書き換えない）
+node tools/verify-integrity.js --no-update
+
+# esa の一覧と updated_at を比較して「取得元が更新された文書」を洗い出す
+node tools/verify-integrity.js --check-source esa
+```
+
+結果は `reports/verify/` に JSON で残ります。
+
+**取得元一覧に無いことを削除と判定しません。** API 失敗・ページネーション漏れ・カテゴリ移動・権限変更・WIP 変化のいずれでも同じ症状になるため、「削除候補（`not_in_listing`）」として報告するだけです。
+
+### テスト
+
+```bash
+npm test
+```
+
+## docs/ の扱いと履歴について
+
+**`docs/` は Git 管理外です。** `.gitignore` の `docs/*` により、追跡しているのは `docs/knowledge/README.md` と `docs/knowledge/knowledge-map.md` の 2 件だけです。
+
+したがって次のことが言えます。
+
+- **ダウンロードした文書の履歴は Git に残りません。** 文書の履歴は取得元（esa の記事履歴など）が正本です。
+- ローカルの `docs/` は「再取得可能な作業コピー」として扱ってください。
+- `backfill-metadata.js --apply` は Git で取り消せません。`--backup-dir` が唯一の復旧手段です。
+- `data/sync-state.sqlite` も `.gitignore` 対象で共有されません。消えても `backfill-metadata.js --apply` と `verify-integrity.js` で再構築できる情報しか持たせていません。
+
+### 月別フォルダについて
+
+以前 `docs/` 直下にあった月別フォルダ（2025年12月〜2026年07月）は削除済みです。**再生成されません。**
+
+出力先フォルダ名を決めているのは次の 4 箇所だけで、いずれもバッチ名・URL のホスト名・リポジトリ名から作っており、日付を含めません。
+
+| ファイル | 関数 |
+| --- | --- |
+| `download-batch.js` | `generateFolderName()` |
+| `batch-ui-server.js` | `generateFolderName()` |
+| `chat-server.js` | `generateFolderName()` |
+| `tools/kb-download-mcp.js` | `safeName()` |
+
+この性質は `test/downloaders.test.js` の受入条件6テストで継続的に検証しています（フォルダ名生成関数と出力先を決める行に日付 API が現れないことを確認）。
 
 ## 機能
 
