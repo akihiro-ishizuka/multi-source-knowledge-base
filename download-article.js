@@ -245,12 +245,14 @@ export async function savePost(post, outputDir = 'docs', options = {}) {
   };
 
   // --- 書かない場合は記録だけ更新して終了 ---
+  //
+  // source_updated_at / source_content_hash は「最後に同期できた取得元の状態」を表す。
+  // 書き込まなかったときに更新すると、次回は「取得元は未変更」と判定され、
+  // 競合やローカル編集が解消したように見えてしまう。そのため触らない。
   if (!decision.write) {
     if (relativePath && !options.dryRun) {
       recordDocument({
         path: relativePath,
-        // 取得元の最新状態は記録しておく（次回判定の材料にする）
-        source_updated_at: postData.updated_at || null,
         last_checked_at: new Date().toISOString(),
         sync_status: syncStatusFor(decision.action),
         ...(decision.action === 'adopt' ? adoptFields(postData, relativePath, existing) : {})

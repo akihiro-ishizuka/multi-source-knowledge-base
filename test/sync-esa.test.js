@@ -151,6 +151,23 @@ test('ローカル編集 かつ 取得元更新 は conflict にして上書き�
   assert.equal(dbRow(post).sync_status, 'conflict');
 });
 
+test('conflict は再実行しても conflict のまま（取得元状態を勝手に進めない）', async () => {
+  const post = makePost();
+  await savePost({ post }, OUTPUT_DIR);
+
+  const filePath = resolvePostPath(post, OUTPUT_DIR).filePath;
+  fs.writeFileSync(filePath, fs.readFileSync(filePath, 'utf8') + 'ローカル追記\r\n');
+
+  const updated = { ...post, body_md: '# 見出し\r\n\r\n取得元も更新\r\n', updated_at: '2026-07-25T10:00:00+09:00' };
+
+  // 書き込まなかったのに source_content_hash を更新してしまうと、
+  // 2回目は「取得元は未変更」と判定されて競合が消えたように見える
+  assert.equal((await savePost({ post: updated }, OUTPUT_DIR)).action, 'conflict');
+  assert.equal((await savePost({ post: updated }, OUTPUT_DIR)).action, 'conflict');
+  assert.equal((await savePost({ post: updated }, OUTPUT_DIR)).action, 'conflict');
+  assert.equal(dbRow(post).sync_status, 'conflict');
+});
+
 test('--force 相当を指定したときだけ conflict を上書きする', async () => {
   const post = makePost();
   await savePost({ post }, OUTPUT_DIR);

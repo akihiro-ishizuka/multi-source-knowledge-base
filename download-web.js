@@ -8,9 +8,11 @@ import { URL } from 'url';
 import TurndownService from 'turndown';
 import * as cheerio from 'cheerio';
 
-import { hashBody, sha256 } from './tools/lib/frontmatter.js';
+import { hashBody, sha256, parseFrontmatter } from './tools/lib/frontmatter.js';
 import { classifyDocument } from './tools/lib/metadata-schema.js';
-import { docsRelativePath, recordDocument } from './tools/lib/doc-record.js';
+import { docsRelativePath, recordDocument, getRecord } from './tools/lib/doc-record.js';
+import { decideSyncAction, newSyncSummary, recordSyncResult } from './tools/lib/sync-planner.js';
+import { writeSyncReport, printSyncSummary } from './tools/lib/sync-report.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +30,8 @@ const urlQueue = [];
 let processedCount = 0;
 let errorCount = 0;
 let isProcessing = true;
+// クロール全体の同期結果（reports/sync/ に出力する）
+const syncSummary = newSyncSummary('web');
 
 // TurndownServiceの設定
 const turndownService = new TurndownService({
@@ -183,34 +187,95 @@ function extractLinks(html, baseUrl, baseDomain) {
   return Array.from(links);
 }
 
+// URL から保存先パスを決める（条件付きGETのため fetch 前に必要）
+export function resolveWebPath(url, outputDir, baseDomain) {
+  const urlPath = urlToPath(url, url, baseDomain);
+  if (!urlPath) return null;
+
+  const pathParts = urlPath.split('/').filter(p => p);
+  const fileName = sanitizeFileName(pathParts.pop() || 'index');
+  const dirParts = pathParts.map(p => sanitizeFileName(p));
+
+  const dirPath = dirParts.length > 0
+    ? path.join(__dirname, outputDir, ...dirParts)
+    : path.join(__dirname, outputDir);
+
+  return { dirPath, filePath: path.join(dirPath, `${fileName}.md`), title: fileName };
+}
+
+// 保存済み Markdown からリンクを抽出する。
+// 304 応答では本文が返らないため、クロールを継続するにはローカルの内容から辿る必要がある。
+// 保存時に相対URLは絶対URLへ変換済みなので、同一ドメインのリンクをそのまま拾える。
+export function extractLinksFromMarkdown(markdown, baseDomain) {
+  const links = new Set();
+  const host = new URL(baseDomain).hostname;
+  const pattern = /\]\((https?:\/\/[^\s)]+)\)|<(https?:\/\/[^\s>]+)>/g;
+
+  let match;
+  while ((match = pattern.exec(markdown)) !== null) {
+    const raw = match[1] || match[2];
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname !== host) continue;
+      parsed.hash = '';
+      links.add(parsed.href);
+    } catch {
+      // URL 解析エラーは無視
+    }
+  }
+  return Array.from(links);
+}
+
+async function readFileIfExists(filePath) {
+  try {
+    return await fs.readFile(filePath, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
 // ページをダウンロード
-async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
+async function downloadPage(url, outputDir, baseDomain, depth, maxDepth, syncOptions = {}) {
   // 制限チェック
   if (depth > maxDepth) {
     return null;
   }
-  
+
   // 既にダウンロード済みかチェック
   if (downloadedUrls.has(url)) {
     return null;
   }
-  
+
+  // 保存先とローカルの状態を先に把握する（条件付きGETの材料）
+  const resolved = resolveWebPath(url, outputDir, baseDomain);
+  if (!resolved) {
+    return null;
+  }
+  const { dirPath, filePath } = resolved;
+  const relativePath = docsRelativePath(filePath, DOCS_DIR);
+  const record = relativePath ? getRecord(relativePath) : null;
+  const existing = await readFileIfExists(filePath);
+
   try {
     console.log(`📥 ダウンロード中 (depth: ${depth}): ${url}`);
-    
+
     let response;
     try {
       // タイムアウト制御用のAbortController
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒でタイムアウト
-      
-      response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        signal: controller.signal
-      });
-      
+
+      // 条件付きGET: 前回の ETag / Last-Modified を送り、未変更なら 304 を返してもらう
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      };
+      if (existing !== null && !syncOptions.force) {
+        if (record?.etag) headers['If-None-Match'] = record.etag;
+        if (record?.last_modified) headers['If-Modified-Since'] = record.last_modified;
+      }
+
+      response = await fetch(url, { headers, signal: controller.signal });
+
       clearTimeout(timeoutId);
     } catch (fetchError) {
       // ネットワークエラーの詳細を表示
@@ -229,22 +294,59 @@ async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
         }
       }
       errorCount++;
+      recordSyncResult(syncSummary, {
+        path: relativePath, url, action: 'error', error: fetchError.message || 'network error'
+      });
       return null;
     }
-    
+
+    // --- 304 Not Modified: 取得元は未変更 ---
+    if (response.status === 304) {
+      console.log(`⏭️  変更なし (304): ${url}`);
+      downloadedUrls.add(url);
+
+      if (relativePath) {
+        recordDocument({ path: relativePath, last_checked_at: new Date().toISOString() });
+      }
+      recordSyncResult(syncSummary, {
+        path: relativePath, url, action: 'unchanged', reason: '条件付きGETで 304 Not Modified'
+      });
+
+      // 本文が返らないので、保存済み Markdown からリンクを辿ってクロールを継続する
+      if (depth < maxDepth && existing !== null) {
+        for (const link of extractLinksFromMarkdown(existing, baseDomain)) {
+          if (!downloadedUrls.has(link)) {
+            urlQueue.push({ url: link, depth: depth + 1 });
+          }
+        }
+      }
+      return filePath;
+    }
+
     if (!response.ok) {
       console.error(`❌ HTTP ${response.status}: ${url}`);
       console.error(`   ステータステキスト: ${response.statusText}`);
       errorCount++;
+      // HTTP 失敗を削除扱いにしない（設計原則5）。既存ファイルはそのまま残す
+      if (relativePath) {
+        recordDocument({
+          path: relativePath,
+          last_checked_at: new Date().toISOString(),
+          sync_error: `HTTP ${response.status} ${response.statusText}`
+        });
+      }
+      recordSyncResult(syncSummary, {
+        path: relativePath, url, action: 'error', error: `HTTP ${response.status} ${response.statusText}`
+      });
       return null;
     }
-    
+
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('text/html')) {
       console.log(`⏭️  スキップ (HTML以外): ${url}`);
       return null;
     }
-    
+
     const html = await response.text();
     const $ = cheerio.load(html);
     
@@ -256,38 +358,8 @@ async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
     
     // Markdownに変換
     const markdown = htmlToMarkdown(html, url);
-    
-    // パスを生成
-    const urlPath = urlToPath(url, url, baseDomain);
-    if (!urlPath) {
-      return null;
-    }
-    
-    // ディレクトリ構造を作成
-    const pathParts = urlPath.split('/').filter(p => p);
-    const fileName = sanitizeFileName(pathParts.pop() || 'index');
-    const dirParts = pathParts.map(p => sanitizeFileName(p));
-    
-    const dirPath = dirParts.length > 0
-      ? path.join(__dirname, outputDir, ...dirParts)
-      : path.join(__dirname, outputDir);
-    
-    await fs.mkdir(dirPath, { recursive: true });
-    
-    const filePath = path.join(dirPath, `${fileName}.md`);
-    
-    // 既にファイルが存在するかチェック
-    let isExistingFile = false;
-    try {
-      await fs.access(filePath);
-      isExistingFile = true;
-      console.log(`⏭️  既存ファイルをスキップ: ${filePath}`);
-      // 既存ファイルでもリンク抽出のために続行（ファイルは上書きしない）
-    } catch (error) {
-      // ファイルが存在しない場合は続行
-    }
-    
-    // リンクを抽出してキューに追加（既存ファイルでも新しいリンクを発見するため）
+
+    // リンクを抽出してキューに追加（上書きしない場合でも新しいリンクを発見するため）
     if (depth < maxDepth) {
       const links = extractLinks(html, url, baseDomain);
       for (const link of links) {
@@ -296,15 +368,36 @@ async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
         }
       }
     }
-    
-    const relativePath = docsRelativePath(filePath, DOCS_DIR);
+
+    downloadedUrls.add(url);
+
     const etag = response.headers.get('etag');
     const lastModified = response.headers.get('last-modified');
 
-    // 既存ファイルの場合は、ファイルを上書きせずに終了
-    // （Stage 1 では上書き挙動を変えない。ただし Stage 2 の条件付きGET が使えるよう
-    //   ETag / Last-Modified と取得元ハッシュだけは記録しておく。）
-    if (isExistingFile) {
+    // --- 差分判定 ---
+    const decision = decideSyncAction({
+      remote: { contentHash: sha256(markdown), updatedAt: lastModified || null },
+      record,
+      local: { exists: existing !== null, bodyHash: existing === null ? null : hashBody(existing) },
+      force: syncOptions.force === true
+    });
+
+    // source_* / etag / last_modified は「最後に同期できた状態」を表す。
+    // 書き込まなかったときに更新すると、次回の条件付きGETが 304 を返して
+    // 競合やローカル編集が消えたように見えてしまうため、書いたときだけ更新する。
+    const syncedState = {
+      source: 'web',
+      managed_by: 'web-sync',
+      url,
+      source_key: `web:${url}`,
+      source_content_hash: sha256(markdown),
+      etag,
+      last_modified: lastModified,
+      last_checked_at: new Date().toISOString(),
+      sync_error: null
+    };
+
+    if (!decision.write) {
       if (relativePath) {
         recordDocument({
           path: relativePath,
@@ -312,67 +405,87 @@ async function downloadPage(url, outputDir, baseDomain, depth, maxDepth) {
           managed_by: 'web-sync',
           url,
           source_key: `web:${url}`,
-          source_content_hash: sha256(markdown),
-          etag,
-          last_modified: lastModified,
-          last_checked_at: new Date().toISOString()
+          last_checked_at: new Date().toISOString(),
+          sync_status: decision.action === 'conflict' ? 'conflict'
+            : decision.action === 'local_modified' ? 'modified_local'
+            : 'synced',
+          ...(decision.action === 'adopt'
+            ? { local_content_hash: existing === null ? null : hashBody(existing) }
+            : {})
         });
       }
-      downloadedUrls.add(url);
+      logWebSkip(decision.action, filePath);
+      recordSyncResult(syncSummary, { path: relativePath, url, action: decision.action, reason: decision.reason });
       return filePath;
     }
 
-    // 統一スキーマのメタデータ
+    // 統一スキーマのメタデータ（人間が決めた値は引き継ぐ）
+    const preserved = existing === null ? {} : humanManagedFrom(existing);
     const classification = classifyDocument({
-      relativePath: relativePath || `${fileName}.md`,
-      frontmatter: { source: 'web', url }
+      relativePath: relativePath || path.basename(filePath),
+      frontmatter: { source: 'web', url, ...preserved }
     });
+    const documentType = preserved.document_type || classification.document_type;
+    const status = preserved.status || classification.status;
 
-    // フロントマターを生成
+    // date は初回取得日を保つ（再取得のたびに動かさない）
+    const existingDate = existing === null ? null : parseFrontmatter(existing).data.date;
+    const date = existingDate || new Date().toISOString().split('T')[0];
+
     const frontMatter = `---
 title: ${JSON.stringify(title)}
 url: ${JSON.stringify(url)}
-date: ${new Date().toISOString().split('T')[0]}
+date: ${date}
 source: web
 managed_by: web-sync
-document_type: ${classification.document_type}
-status: ${classification.status}
+document_type: ${documentType}
+status: ${status}
 ---
 
 `;
 
     const content = frontMatter + markdown;
 
+    // 生成結果が既存と 1 バイトも変わらないなら書かない
+    if (existing !== null && content === existing) {
+      if (relativePath) {
+        recordDocument({
+          ...syncedState,
+          path: relativePath,
+          local_content_hash: hashBody(existing),
+          sync_status: 'synced'
+        });
+      }
+      console.log(`⏭️  変更なし: ${filePath}`);
+      recordSyncResult(syncSummary, {
+        path: relativePath, url, action: 'unchanged', reason: '取得内容が現在のファイルと同一'
+      });
+      return filePath;
+    }
+
+    await fs.mkdir(dirPath, { recursive: true });
     await fs.writeFile(filePath, content, 'utf-8');
 
     if (relativePath) {
       recordDocument({
+        ...syncedState,
         path: relativePath,
-        source: 'web',
-        managed_by: 'web-sync',
-        document_type: classification.document_type,
-        status: classification.status,
+        document_type: documentType,
+        status,
         title,
-        url,
-        source_key: `web:${url}`,
-        source_content_hash: sha256(markdown),
         local_content_hash: hashBody(content),
-        etag,
-        last_modified: lastModified,
         downloaded_at: new Date().toISOString(),
-        last_checked_at: new Date().toISOString(),
-        sync_status: 'synced',
-        sync_error: null
+        sync_status: 'synced'
       });
     }
-    
-    console.log(`✅ 保存しました: ${filePath}`);
+
+    console.log(`✅ ${decision.action === 'create' ? '保存' : '更新'}しました: ${filePath}`);
     console.log(`   タイトル: ${title}`);
     console.log(`   URL: ${url}\n`);
-    
-    downloadedUrls.add(url);
+
     processedCount++;
-    
+    recordSyncResult(syncSummary, { path: relativePath, url, action: decision.action, reason: decision.reason });
+
     return filePath;
   } catch (error) {
     // エラーの詳細情報を表示
@@ -385,8 +498,30 @@ status: ${classification.status}
       console.error(`   スタックトレース: ${error.stack}`);
     }
     errorCount++;
+    recordSyncResult(syncSummary, {
+      path: relativePath, url, action: 'error', error: error.message || 'Unknown error'
+    });
     return null;
   }
+}
+
+function logWebSkip(action, filePath) {
+  const label = {
+    unchanged: '⏭️  変更なし',
+    local_modified: '⏭️  ローカル編集あり（上書きしません）',
+    conflict: '⚠️  競合（取得元更新 + ローカル編集。上書きしません）',
+    adopt: '⏭️  記録が無いため記録のみ作成',
+    unknown_local: '⏭️  ローカル編集の有無が不明のため上書きしません'
+  }[action] || action;
+  console.log(`${label}: ${filePath}`);
+}
+
+function humanManagedFrom(content) {
+  const { data } = parseFrontmatter(content);
+  const preserved = {};
+  if (typeof data.status === 'string' && data.status) preserved.status = data.status;
+  if (typeof data.document_type === 'string' && data.document_type) preserved.document_type = data.document_type;
+  return preserved;
 }
 
 // メイン処理
@@ -409,6 +544,7 @@ async function main() {
   let maxDepth = DEFAULT_MAX_DEPTH;
   let delay = DEFAULT_DELAY;
   let concurrency = DEFAULT_CONCURRENCY;
+  const syncOptions = { force: false };
   
   // オプション解析
   for (let i = 1; i < args.length; i++) {
@@ -422,9 +558,12 @@ async function main() {
       delay = Number.isNaN(delayValue) ? DEFAULT_DELAY : delayValue;
     } else if ((arg === '--concurrency' || arg === '-c') && i + 1 < args.length) {
       concurrency = parseInt(args[++i], 10) || DEFAULT_CONCURRENCY;
+    } else if (arg === '--force') {
+      // 条件付きGETを行わず、ローカル編集があっても取得元で上書きする
+      syncOptions.force = true;
     }
   }
-  
+
   try {
     console.log('🌐 Webページの再帰的ダウンロードを開始');
     console.log(`   開始URL: ${startUrl}`);
@@ -486,7 +625,7 @@ async function main() {
         lastActivityTime = Date.now();
         
         // 非同期でダウンロードを開始
-        downloadPage(url, outputDir, baseDomain, depth, maxDepth)
+        downloadPage(url, outputDir, baseDomain, depth, maxDepth, syncOptions)
           .then(() => {
             // ダウンロード完了後の待機（レート制限対策）
             return new Promise(resolve => setTimeout(resolve, delay));
@@ -518,7 +657,14 @@ async function main() {
     console.log(`   処理済み: ${processedCount}ページ`);
     console.log(`   エラー: ${errorCount}件`);
     console.log(`   残りキュー: ${urlQueue.length}件`);
-    
+
+    // クロールが最後まで走り切ったかを記録する（欠落判定の前提になる）
+    syncSummary.fullSyncSucceeded = urlQueue.length === 0 && errorCount === 0;
+    syncSummary.finishedAt = new Date().toISOString();
+    syncSummary.options = { startUrl, outputDir, maxDepth, delay, concurrency, ...syncOptions };
+    syncSummary.command = process.argv.slice(1);
+    printSyncSummary(syncSummary, writeSyncReport(syncSummary, { label: new URL(startUrl).hostname }));
+
     // エラーがあっても正常終了（エラーカウントを表示）
     if (errorCount > 0 && processedCount === 0) {
       // 1ページもダウンロードできなかった場合はエラー終了
