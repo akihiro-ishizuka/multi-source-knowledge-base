@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { existsSync, mkdirSync, copyFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { OpenAI } from 'openai';
@@ -13,7 +14,9 @@ const __dirname = path.dirname(__filename);
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const VECTOR_DB_PATH = path.join(__dirname, 'vector-db.json');
-const SQLITE_DB_PATH = path.join(__dirname, 'vector-db.sqlite');
+const DATA_DIR = path.join(__dirname, 'data');
+const LEGACY_SQLITE_PATH = path.join(__dirname, 'vector-db.sqlite');
+const SQLITE_DB_PATH = path.join(DATA_DIR, 'vector-db.sqlite');
 const DOCS_DIR = path.join(__dirname, 'docs');
 const MAX_TEXT_LENGTH = 16000; // 約4000トークン（8192トークン制限に対して安全マージンあり）
 const BATCH_SIZE = 20; // 並列処理のバッチサイズ
@@ -32,6 +35,11 @@ let dbInstance = null;
 function initVectorDB() {
   if (dbInstance) {
     return dbInstance;
+  }
+
+  mkdirSync(DATA_DIR, { recursive: true });
+  if (!existsSync(SQLITE_DB_PATH) && existsSync(LEGACY_SQLITE_PATH)) {
+    copyFileSync(LEGACY_SQLITE_PATH, SQLITE_DB_PATH);
   }
 
   dbInstance = new Database(SQLITE_DB_PATH);

@@ -9,6 +9,10 @@
     "markitdown": {
       "command": "py",
       "args": [".cursor/markitdown_mcp_with_env.py"]
+    },
+    "kb-download": {
+      "command": "node",
+      "args": ["tools/kb-download-mcp.js"]
     }
   }
 }

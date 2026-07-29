@@ -178,10 +178,58 @@ async function main() {
     return;
   }
   
-  // Webバッチの場合はbatch-ui-server.jsで処理されるため、ここではエラー
+  // Webバッチの場合
   if (isWebBatch) {
-    console.error(`❌ エラー: Webバッチ "${batchName}" は batch-ui-server.js 経由で実行してください`);
-    process.exit(1);
+    const { url, outputDir, maxDepth, delay } = batchConfig;
+
+    if (!url) {
+      console.error(`❌ エラー: Webバッチ "${batchName}" にURLが指定されていません`);
+      process.exit(1);
+    }
+
+    // 出力先はバッチ設定値を尊重（未指定時は docs/<バッチ名> を生成）
+    const finalOutputDir = outputDir || join('docs', generateFolderName(batchName));
+
+    console.log(`📦 バッチ "${batchName}" を実行します（Webサイト）`);
+    console.log(`   URL: ${url}`);
+    console.log(`   出力先: ${finalOutputDir}\n`);
+
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn('node', [
+          'download-web.js',
+          url,
+          '--output-dir', finalOutputDir,
+          '--max-depth', String(maxDepth || 3),
+          '--delay', String(delay || 1000),
+          '--concurrency', '5'
+        ], {
+          stdio: 'inherit',
+          shell: true,
+          cwd: __dirname
+        });
+
+        child.on('close', (code) => {
+          if (code === 0) {
+            resolve();
+          } else {
+            reject(new Error(`Webダウンロードに失敗しました (終了コード: ${code})`));
+          }
+        });
+
+        child.on('error', (error) => {
+          reject(error);
+        });
+      });
+
+      console.log('\n' + '='.repeat(60));
+      console.log(`✅ バッチ処理が完了しました`);
+      console.log(`   出力先: ${finalOutputDir}`);
+      process.exit(0);
+    } catch (error) {
+      console.error(`\n❌ エラー: ${error.message}`);
+      process.exit(1);
+    }
   }
 }
 

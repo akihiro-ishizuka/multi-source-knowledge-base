@@ -5,8 +5,20 @@ node_modules/
 .env
 
 # ドキュメント・バックアップフォルダ
-docs/
+# docs/ は原則すべて無視するが、下の negation で一部だけ追跡するため
+# ディレクトリごと無視する `docs/` ではなく `docs/*` にして git が中を辿れるようにする。
+docs/*
 bk/
+data/
+
+# CATIA ナレッジベース: 追跡するのは router と curated のみ
+# （生成索引 generated/ と原本コーパス B32doc/catiadoc/memo は意図的に無視のまま）
+!docs/knowledge/
+docs/knowledge/*
+!docs/knowledge/knowledge-map.md
+!docs/knowledge/README.md
+!docs/knowledge/curated/
+!docs/knowledge/curated/**
 
 # ログ
 *.log

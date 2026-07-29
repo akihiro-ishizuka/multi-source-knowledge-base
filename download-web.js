@@ -364,7 +364,8 @@ async function main() {
     } else if ((arg === '--max-depth' || arg === '-d') && i + 1 < args.length) {
       maxDepth = parseInt(args[++i], 10) || DEFAULT_MAX_DEPTH;
     } else if (arg === '--delay' && i + 1 < args.length) {
-      delay = parseInt(args[++i], 10) || DEFAULT_DELAY;
+      const delayValue = parseInt(args[++i], 10);
+      delay = Number.isNaN(delayValue) ? DEFAULT_DELAY : delayValue;
     } else if ((arg === '--concurrency' || arg === '-c') && i + 1 < args.length) {
       concurrency = parseInt(args[++i], 10) || DEFAULT_CONCURRENCY;
     }

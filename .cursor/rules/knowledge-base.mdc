@@ -1,0 +1,51 @@
+---
+alwaysApply: false
+description: "CATIA V5 ヘルプ/API/マクロ知識ベースのルーティング規約（CATIA の操作手順・API・Python マクロに関する質問のときに参照）"
+---
+
+## 位置づけ・優先順位
+
+- 本規約は **CATIA V5 の操作手順・API・Python マクロ**に関する質問のときに使う。
+- **蛇腹形状の自動設計に関する質問は `jabara-claude-response-strict.mdc`（`alwaysApply: true`）が最優先。** 本規約はそれを上書きしない。矛盾する場合は蛇腹要件を正とする。
+- 回答は日本語。
+
+## 入口：まず knowledge-map を見る
+
+最初に [`docs/knowledge/knowledge-map.md`](../../docs/knowledge/knowledge-map.md)（手書きルーター）を参照し、
+質問タイプからどの系統を先に見るか決める。
+
+## 3系統と探索優先順位（質問タイプ別）
+
+| 質問タイプ | 探索順 |
+|---|---|
+| GUI 操作手順 | B32doc 索引（`docs/knowledge/generated/b32doc/catalog/procedures-index.jsonl`、workbench で絞る）→ 原本 `docs/knowledge/B32doc/md_out/online/Japanese/<MODULE>_C2/` |
+| マクロ / 自動化（Python・COM） | `docs/knowledge/memo/` → `docs/knowledge/catiadoc/online/interfaces/` → B32doc |
+| API / オブジェクト定義 | `docs/knowledge/catiadoc/online/interfaces/` → B32doc |
+| 一般概念・用語 | B32doc |
+
+## 検索手順
+
+```bash
+# タイトル/見出しで索引を引く（jq が無ければ python でも可）
+rg -N '"workbench":"Part Design"' docs/knowledge/generated/b32doc/catalog/procedures-index.jsonl
+jq -c 'select((.title|test("パッド")) or (.headings[]?|test("パッド")))' \
+  docs/knowledge/generated/b32doc/catalog/procedures-index.jsonl
+# id から原本 path を解決
+jq -r 'select(.id=="prtug/prtugbt0501").path' \
+  docs/knowledge/generated/b32doc/catalog/procedures-index.jsonl
+# マクロ / API
+rg -l "GetActiveObject|win32com|STL" docs/knowledge/memo
+rg -l "interface_Part|DraftDomain" docs/knowledge/catiadoc/online/interfaces
+```
+
+- 索引が無い / 古いときは `python tools/knowledge-curator/build_index.py` の実行を促す。
+- **全 MD の一括読み込みは禁止**（約8万件）。索引・rg で必要ページに絞る。
+
+## 回答ルール
+
+- 重要な主張には根拠として **`id` + `path`（+ 見出し）** を必ず付ける。
+- 参考資料は V5-6R2022 頃のため、現場 CATIA の UI と異なる場合がある旨を必要に応じ明示。
+- 画像は OCR 失敗が多く UI 位置の根拠に使えない。テキスト手順・見出しで説明する。
+- `B32doc/`・`catiadoc/` は原則編集禁止（`memo/` は編集可）。
+- 繰り返し参照する手順は `python tools/knowledge-curator/promote.py --id <id>` で
+  `docs/knowledge/curated/procedures/` へ昇格し、人が整形する。
