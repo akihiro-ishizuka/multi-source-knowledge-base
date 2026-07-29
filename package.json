@@ -15,6 +15,11 @@
     "ui": "node batch-ui-server.js",
     "chat": "node chat-server.js",
     "index": "node -e \"import('./vector-search.js').then(m => m.indexAllDocuments(true))\"",
+    "index:kb": "node tools/build-index.js",
+    "embed:kb": "node tools/embed-index.js",
+    "eval": "node tools/eval-search.js",
+    "verify": "node tools/verify-integrity.js",
+    "backfill": "node tools/backfill-metadata.js",
     "dev": "concurrently \"npm run ui\" \"npm run chat\"",
     "test": "node --test \"test/**/*.test.js\""
   },

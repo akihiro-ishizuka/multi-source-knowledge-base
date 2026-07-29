@@ -34,11 +34,21 @@
 │   └── doc-record.js        # ダウンローダから DB へ記録する補助
 │   ├── sync-planner.js      # 差分同期の判定ロジック（純粋関数）
 │   └── sync-report.js       # 同期結果レポートの出力
+│   ├── chunker.js           # Markdown 構造を保持したチャンク分割
+│   ├── indexer.js           # 検索索引の構築
+│   ├── search-engine.js     # 統合検索（RRF + ブースト + 重複排除）
+│   └── embeddings.js        # 埋め込みの生成・保存形式
+├── tools/build-index.js        # 検索索引の構築
+├── tools/embed-index.js        # 埋め込み生成（課金あり）
+├── tools/eval-search.js        # 検索品質の評価
+├── tools/kb-search-mcp.js      # 検索 MCP サーバー
 ├── tools/backfill-metadata.js  # 既存文書へのメタデータ補完
 ├── tools/verify-integrity.js   # ローカル編集検知・取得元更新検知
 ├── test/                    # テスト（node --test）
 ├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
 ├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
+├── data/kb-index.sqlite     # 検索索引（自動生成、.gitignore対象）
+├── eval/queries.jsonl       # 検索評価クエリ
 ├── data/git-cache/          # Gitリポジトリのクローン保持先（差分取得用、.gitignore対象）
 ├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
@@ -639,6 +649,63 @@ node download-article.js --category "..." --output-dir "..." --force
 この場合でも業務状態 `status` は変更しません（`deprecated` にするかは人間の判断）。
 
 `--post` / `--search` は全件一覧ではないため、欠落判定の前提を満たさないものとして記録されます（`fullSyncSucceeded: false`）。
+
+## ナレッジベース検索
+
+`data/kb-index.sqlite` に全文検索索引を作り、出典（パス・行番号）付きで検索します。
+
+```bash
+npm run index:kb          # 索引を構築（約30秒・課金なし）
+npm run eval              # 検索品質を評価
+npm run embed:kb -- --estimate   # 埋め込み生成の件数と概算費用だけ確認
+npm run embed:kb          # 埋め込みを生成（OpenAI API・課金あり）
+```
+
+### 使い方（Claude Code / Cursor）
+
+`kb-search` MCP を `.mcp.json` と `.cursor/mcp.json` に登録済みです。
+
+| ツール | 用途 |
+| --- | --- |
+| `search_kb` | 検索する。質問文をそのまま渡してよい（日本語の語分割はツール側で行う） |
+| `get_document` | 原文を行番号付きで読む |
+| `get_chunk` | 検索結果のチャンクを読む |
+| `index_status` | 索引の状態を見る |
+
+手順は [.claude/skills/searching-kb/SKILL.md](.claude/skills/searching-kb/SKILL.md) に標準化しています。**回答には必ず出典（パスと行番号）を添えます。**
+
+### 仕組み
+
+| 層 | 方式 |
+| --- | --- |
+| チャンク分割 | Markdown の見出し構造を保持。表・コードブロックは分断しない。約800トークン目安（設定可） |
+| 全文検索 | FTS5 + BM25。tokenizer は **trigram**（実測で決定。下記） |
+| 短い語の補助 | 2文字の日本語（蛇腹・要件・図面など）は trigram が索引できないため LIKE で補う |
+| ベクトル検索 | チャンク単位・Float32 BLOB・L2正規化して内積で比較（埋め込みがある場合のみ） |
+| 統合 | RRF + タイトル/識別子の完全一致ブースト + `status: active` 優先 |
+| 重複排除 | content_hash → post_number（同一記事の別パス）→ 1文書あたりチャンク数上限 |
+
+### 出典の信頼性
+
+検索結果の `index_stale` が `true` のとき、索引後にファイルが変わっているため**行番号を信用してはいけません**。`get_document` で読み直してください。索引時の本文ハッシュと現在のファイルを比較して判定しています。
+
+### tokenizer の実測比較
+
+Issue #2 の指示に従い、trigram に固定せず実データ（評価クエリ22件）で比較しました。
+
+| tokenizer | Recall@5 | MRR | nDCG@10 | 平均ms |
+| --- | ---: | ---: | ---: | ---: |
+| unicode61 | 0.538 | 0.504 | 0.495 | 11.3 |
+| **trigram** | **0.795** | **0.732** | **0.753** | 23.0 |
+
+識別子6件では trigram 1.000 / unicode61 0.889、日本語自然文16件では trigram 0.719 / unicode61 0.406。**trigram を採用**しました。
+
+測定して分かった重要な点として、**tokenizer の選択よりクエリ側の語分割の影響が大きい**です。日本語は空白で区切られないため質問文をそのまま渡すと文全体が1語として扱われ、当初は trigram 0.318 / unicode61 0.379 しか出ませんでした。漢字・カタカナの連なりと ASCII 識別子に分解する処理を入れて上表の値になっています。
+
+### 索引に含まれないもの
+
+- **B32doc（約8万件）と catiadoc（1,313件）**: 参照コーパスとして分離。方式は Stage 4 で実測して決めます
+- `document_type: reference` の文書
 
 ## docs/ の扱いと履歴について
 
