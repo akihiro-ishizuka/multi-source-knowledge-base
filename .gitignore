@@ -20,6 +20,12 @@ docs/knowledge/*
 !docs/knowledge/curated/
 !docs/knowledge/curated/**
 
+# 生成レポート（backfill / verify-integrity / 同期結果）
+reports/
+
+# 比較用の一時索引（Stage 4）
+data/combined-index.sqlite*
+
 # ログ
 *.log
 

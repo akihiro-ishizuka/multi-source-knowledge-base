@@ -13,6 +13,10 @@
     "kb-download": {
       "command": "node",
       "args": ["tools/kb-download-mcp.js"]
+    },
+    "kb-search": {
+      "command": "node",
+      "args": ["tools/kb-search-mcp.js"]
     }
   }
 }

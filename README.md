@@ -13,7 +13,6 @@
 ├── bk/                      # バックアップ・一時ファイル（.gitignore対象）
 ├── data/                    # ランタイムデータ（ベクトルDB等、.gitignore対象）
 ├── scripts/                 # VBA管理スクリプト
-├── tools/                   # 開発支援ツール
 ├── public/                  # Web UI用の静的ファイル
 │   ├── index.html           # 統合管理画面（バッチ管理・フォルダ管理・AIチャット）
 │   └── chat.html            # Knowledge Base Chat UI（旧版、非推奨）
@@ -27,7 +26,36 @@
 ├── chat-server.js           # Knowledge Base Chatサーバー（統合管理画面）
 ├── vector-search.js         # ベクトル検索エンジン
 ├── local-docs-search.js     # ローカルドキュメント検索
-├── data/vector-db.sqlite    # ベクトルDB（SQLite形式、自動生成）
+├── tools/
+│   ├── lib/                 # 共通モジュール
+│   │   ├── frontmatter.js   # frontmatter 読み書き（本文・改行コードを変えない）
+│   │   ├── metadata-schema.js  # メタデータスキーマと由来推定
+│   │   ├── sync-state.js    # sync-state DB（機械管理情報）
+│   │   ├── doc-record.js    # ダウンローダから DB へ記録する補助
+│   │   ├── sync-planner.js  # 差分同期の判定ロジック（純粋関数）
+│   │   ├── sync-report.js   # 同期結果レポートの出力
+│   │   ├── chunker.js       # Markdown 構造を保持したチャンク分割
+│   │   ├── indexer.js       # 検索索引の構築
+│   │   ├── search-engine.js # 統合検索（RRF + ブースト + 重複排除）
+│   │   └── embeddings.js    # 埋め込みの生成・保存形式
+│   ├── backfill-metadata.js # 既存文書へのメタデータ補完
+│   ├── verify-integrity.js  # ローカル編集検知・取り残し検出
+│   ├── build-index.js       # 検索索引の構築
+│   ├── embed-index.js       # 埋め込み生成（課金あり）
+│   ├── eval-search.js       # 検索品質の評価
+│   ├── find-duplicates.js   # 重複文書の検出
+│   ├── check-contradictions.js # 矛盾候補の検出
+│   ├── compare-b32doc.js    # B32doc 検索方式の実測比較
+│   ├── compare-tokenizers.js   # FTS5 tokenizer の実測比較
+│   ├── kb-download-mcp.js   # ダウンロード MCP サーバー
+│   └── kb-search-mcp.js     # 検索 MCP サーバー
+├── test/                    # テスト（node --test）
+├── eval/queries.jsonl       # 検索評価クエリ
+├── data/sync-state.sqlite   # 同期状態DB（自動生成、.gitignore対象）
+├── data/kb-index.sqlite     # 実務資料の検索索引（自動生成、.gitignore対象）
+├── data/reference-index.sqlite  # 参照コーパス（B32doc）の検索索引（.gitignore対象）
+├── data/git-cache/          # Gitリポジトリのクローン保持先（差分取得用、.gitignore対象）
+├── reports/                 # 生成レポート（.gitignore対象）
 ├── package.json
 ├── env.example.txt          # 環境変数のサンプル
 └── README.md
@@ -147,8 +175,8 @@ node download-git.js git@github.com:user/repo.git --output-dir docs/my-repo
 
 - HTTPS/SSH URL対応
 - 認証情報の自動設定（.envファイルから）
-- 既存ディレクトリの自動削除・更新
-- Shallow clone（`--depth 1`）で高速化
+- `data/git-cache/` にクローンを保持し、2回目以降は shallow fetch で差分のみ反映
+- 内容が同じファイルには触れず、上流から消えたファイルだけを削除（全削除→再クローンは廃止）
 
 **認証設定（プライベートリポジトリの場合）:**
 
@@ -186,7 +214,7 @@ node download-web.js https://example.com/docs --output-dir docs --max-depth 3 --
 - 指定したURLから開始して、同じドメイン内のリンクを再帰的にダウンロード
 - HTMLをMarkdown形式に自動変換
 - フロントマター（メタデータ）を自動生成
-- 既存ファイルの上書き防止
+- ETag / Last-Modified による条件付きGET（未変更ページは取得も上書きもしない）
 - 相対URLを絶対URLに自動変換
 
 #### 7. 定義済みバッチで一括ダウンロード（バッチ機能）
@@ -348,7 +376,7 @@ npm run dev
 
 - **埋め込み生成**: OpenAI APIの `text-embedding-3-small` モデルを使用
 - **テキスト制限**: 8000文字まで（超過分は切り詰め）
-- **ベクトルDB**: `data/vector-db.sqlite` に永続化（SQLite形式）
+- **ベクトルDB**: `data/vector-db.sqlite`（**現在は空。索引は未生成**）
 - **類似度計算**: コサイン類似度を使用
 - **ハイブリッド検索**: ベクトル検索（70%）+ キーワード検索（30%）のスコアを組み合わせ
 
@@ -483,6 +511,12 @@ CHAT_PORT=3001               # チャットサーバーのポート（デフォ�
 - **増分更新**: 既存のベクトルDBがある場合、新規ファイルのみインデックス化
 - **フォルダ単位インデックス化**: 特定フォルダのみをインデックス化可能
 - **永続化**: `data/vector-db.sqlite` に保存（SQLite形式）
+
+> **この旧ベクトル検索（[vector-search.js](vector-search.js)）は現在使われていません。**
+> 索引は空で、CRLF の frontmatter を解析できない不具合も残っています。
+> 検索は `kb-search` MCP（`data/kb-index.sqlite`）に移行済みです。
+> [chat-server.js](chat-server.js) が 8 つの関数を import しているため、
+> `vector-search.js` の削除は chat-server.js の移行とセットで行う必要があります。
 - **旧形式対応**: `vector-db.json`から自動マイグレーション
 
 #### 検索制限
@@ -504,6 +538,255 @@ node -e "import('./vector-search.js').then(m => m.indexAllDocuments(true))"
 ```
 
 Web UIからもインデックス化が可能です（フォルダ単位でのインデックス化も対応）。
+
+## 文書メタデータと同期状態の管理
+
+### 二層構造
+
+文書に関する情報は、置き場所を 2 つに分けています。
+
+| 置き場所 | 内容 | 理由 |
+| --- | --- | --- |
+| Markdown の frontmatter | 人間が読んで意味のある属性（`source` / `managed_by` / `document_type` / `status` など） | Cursor で開いたときにその場で分かる |
+| `data/sync-state.sqlite` | 機械管理情報（本文ハッシュ・取得日時・ETag・欠落カウント・埋め込み情報など） | frontmatter に書くと差分が汚れ、人間が読む意味も無い |
+
+**業務状態と同期状態は別物として扱います。**
+
+- `status`（`active` / `deprecated` / `archived`）は**人間が決める業務状態**。同期処理は変更しません。
+- `sync_status`（`synced` / `modified_local` / `conflict` / `source_missing` / `error`）は**同期処理が決める状態**で、DB 側にのみ持ちます。
+
+### frontmatter のキー
+
+```yaml
+source: esa | web | git | manual          # 文書の由来
+managed_by: esa-sync | web-sync | git-sync | human   # 誰がこのファイルを管理するか
+document_type: meeting | specification | knowledge | memo | reference
+status: active | deprecated | archived     # 業務状態（人間が決める）
+```
+
+`managed_by: human` の文書は自動同期の対象外です。それ以外は同期で上書きされる可能性があります。
+
+### 既存文書へのメタデータ補完
+
+```bash
+# 1. まず dry-run で分類結果と根拠を確認する（ファイルにも DB にも書き込まない）
+node tools/backfill-metadata.js --dry-run
+
+# 2. 内容を確認したうえで適用する（バックアップの併用を強く推奨）
+node tools/backfill-metadata.js --apply --backup-dir bk/backfill-20260729
+
+# 対象を絞る
+node tools/backfill-metadata.js --dry-run --include チーム内定例 --exclude Archived
+```
+
+書き込まれるのは `source` / `managed_by` / `document_type` / `status` の 4 キーだけで、**本文と既存キーは 1 バイトも変更しません**（書き込み後に読み直して本文ハッシュを照合し、一致しなければ自動で元に戻します）。
+
+既定では次を書き換え対象から外し、DB 側にだけ記録します。
+
+- `docs/knowledge/B32doc` / `docs/knowledge/catiadoc` / `docs/knowledge/generated`（参照コーパス。実務資料と分けるため）
+- git バッチの出力先（次回クローンで消えるうえ、上流リポジトリの内容と乖離するため）
+
+### 整合性の検査
+
+```bash
+# ローカル編集の検知（DB の sync_status も更新する）
+node tools/verify-integrity.js
+
+# 検査のみ（DB を書き換えない）
+node tools/verify-integrity.js --no-update
+
+# esa の一覧と updated_at を比較して「取得元が更新された文書」を洗い出す
+node tools/verify-integrity.js --check-source esa
+```
+
+結果は `reports/verify/` に JSON で残ります。
+
+**取得元一覧に無いことを削除と判定しません。** API 失敗・ページネーション漏れ・カテゴリ移動・権限変更・WIP 変化のいずれでも同じ症状になるため、「削除候補（`not_in_listing`）」として報告するだけです。
+
+### テスト
+
+```bash
+npm test
+```
+
+## 差分同期
+
+すべてのソースで「取得元が変わったか」と「ローカルが編集されたか」を突き合わせ、必要なときだけ書き込みます。
+
+|  | ローカル未編集 | ローカル編集あり |
+| --- | --- | --- |
+| **取得元 未変更** | `unchanged`（書かない） | `local_modified`（**上書きしない**） |
+| **取得元 更新** | `update`（書く） | `conflict`（**自動上書きしない**） |
+
+判断材料が足りないときは書かない側に倒します（記録が無い既存ファイルは `adopt`、本文ハッシュが未記録なら `unknown_local`）。
+
+`conflict` を取得元で上書きしたい場合だけ `--force` を付けます。
+
+### ソース別の仕組み
+
+| ソース | 変更検知 | 備考 |
+| --- | --- | --- |
+| esa | `body_md` の本文ハッシュ（無ければ `updated_at`） | 生成結果が既存と同一なら書かない |
+| Web | ETag / Last-Modified による条件付きGET → 本文ハッシュ | 304 のときは保存済み Markdown からリンクを辿ってクロールを継続 |
+| Git | `data/git-cache/<name>/` に保持したクローンを shallow fetch | 内容比較で反映。上流から消えたファイルのみ削除 |
+
+```bash
+# esa: 差分同期（--dry-run で書き込まずに判定だけ確認できる）
+node download-article.js --category "設計効率化/メモ" --output-dir docs/設計効率化メモ --dry-run
+node download-article.js --category "設計効率化/メモ" --output-dir docs/設計効率化メモ
+
+# Web: 条件付きGET
+node download-web.js https://example.com --output-dir docs/example
+
+# Git: キャッシュ経由の差分反映
+node download-git.js https://github.com/user/repo --output-dir docs/repo
+
+# 競合を取得元で上書きする
+node download-article.js --category "..." --output-dir "..." --force
+```
+
+同期結果は `reports/sync/` に JSON で残ります（`added` / `updated` / `skipped` / `conflict` / `missing` / `error` と、各文書の判定理由・実行時の指定）。MCP 経由で実行した場合は応答の `sync` に同じ集計が入ります。
+
+### 削除の判定について
+
+**取得元一覧に無いことを削除と判定しません。** API 失敗・ページネーション漏れ・カテゴリ移動・権限変更・WIP 変化のいずれでも同じ症状になるためです。
+
+`sync_status: source_missing` にするのは次の 3 条件をすべて満たしたときだけです。
+
+1. 全件同期が正常終了している
+2. 連続不在回数が閾値以上（既定 3 回、`KB_MISSING_THRESHOLD` で変更可）
+3. 記事ID個別取得でも取得できない
+
+この場合でも業務状態 `status` は変更しません（`deprecated` にするかは人間の判断）。
+
+`--post` / `--search` は全件一覧ではないため、欠落判定の前提を満たさないものとして記録されます（`fullSyncSucceeded: false`）。
+
+## ナレッジベース検索
+
+`data/kb-index.sqlite` に全文検索索引を作り、出典（パス・行番号）付きで検索します。
+
+```bash
+npm run index:kb          # 索引を構築（約30秒・課金なし）
+npm run eval              # 検索品質を評価
+npm run embed:kb -- --estimate   # 埋め込み生成の件数と概算費用だけ確認
+npm run embed:kb          # 埋め込みを生成（OpenAI API・課金あり）
+```
+
+### 使い方（Claude Code / Cursor）
+
+`kb-search` MCP を `.mcp.json` と `.cursor/mcp.json` に登録済みです。
+
+| ツール | 用途 |
+| --- | --- |
+| `search_kb` | 検索する。質問文をそのまま渡してよい（日本語の語分割はツール側で行う） |
+| `get_document` | 原文を行番号付きで読む |
+| `get_chunk` | 検索結果のチャンクを読む |
+| `index_status` | 索引の状態を見る |
+
+手順は [.claude/skills/searching-kb/SKILL.md](.claude/skills/searching-kb/SKILL.md) に標準化しています。**回答には必ず出典（パスと行番号）を添えます。**
+
+### 仕組み
+
+| 層 | 方式 |
+| --- | --- |
+| チャンク分割 | Markdown の見出し構造を保持。表・コードブロックは分断しない。約800トークン目安（設定可） |
+| 全文検索 | FTS5 + BM25。tokenizer は **trigram**（実測で決定。下記） |
+| 短い語の補助 | 2文字の日本語（蛇腹・要件・図面など）は trigram が索引できないため LIKE で補う |
+| ベクトル検索 | チャンク単位・Float32 BLOB・L2正規化して内積で比較（埋め込みがある場合のみ） |
+| 統合 | RRF + タイトル/識別子の完全一致ブースト + `status: active` 優先 |
+| 重複排除 | content_hash → post_number（同一記事の別パス）→ 1文書あたりチャンク数上限 |
+
+### 出典の信頼性
+
+検索結果の `index_stale` が `true` のとき、索引後にファイルが変わっているため**行番号を信用してはいけません**。`get_document` で読み直してください。索引時の本文ハッシュと現在のファイルを比較して判定しています。
+
+### tokenizer の実測比較
+
+Issue #2 の指示に従い、trigram に固定せず実データ（評価クエリ22件）で比較しました。
+
+| tokenizer | Recall@5 | MRR | nDCG@10 | 平均ms |
+| --- | ---: | ---: | ---: | ---: |
+| unicode61 | 0.538 | 0.504 | 0.495 | 11.3 |
+| **trigram** | **0.795** | **0.732** | **0.753** | 23.0 |
+
+識別子6件では trigram 1.000 / unicode61 0.889、日本語自然文16件では trigram 0.719 / unicode61 0.406。**trigram を採用**しました。
+
+測定して分かった重要な点として、**tokenizer の選択よりクエリ側の語分割の影響が大きい**です。日本語は空白で区切られないため質問文をそのまま渡すと文全体が1語として扱われ、当初は trigram 0.318 / unicode61 0.379 しか出ませんでした。漢字・カタカナの連なりと ASCII 識別子に分解する処理を入れて上表の値になっています。
+
+### 重複・矛盾の点検
+
+```bash
+npm run duplicates       # 重複文書を検出 → reports/duplicates.md
+npm run contradictions   # 矛盾候補を検出 → reports/contradictions.md
+```
+
+**どちらも変更は行いません。** 統合・修正の判断は人間が行います。
+
+重複は3種類に分けて報告します。
+
+| 種類 | 判定 |
+| --- | --- |
+| 同一記事の複製 | 同じ `post_number` が複数パスにある（バッチ間のカテゴリ重複。検索では畳んでいる） |
+| 本文が完全一致 | 別記事なのに本文ハッシュが同じ |
+| 内容が近い | 短い方の文書のチャンクの50%以上が、もう片方に類似度0.97以上で存在する |
+
+週次議事録や「◯◯時点」のスナップショットは内容が大きく重なりますが統合対象ではないため、時系列として別掲します。
+
+矛盾候補は「ほぼ同一の文（類似度0.99以上）なのに数値・否定表現・状態語が食い違う」箇所に限定しています。**候補の多くは正当な差**（別ケースの例、別月の実績値、記述量の差）なので、気付きのきっかけとして使ってください。日付の違いと時系列文書は差が出て当然なので除外しています。
+
+### 議事録から恒久知識を起こす
+
+議事録が全体の90%（3,115件）を占めており、決定事項や手順が埋もれています。[.claude/skills/promoting-knowledge/SKILL.md](.claude/skills/promoting-knowledge/SKILL.md) に手順を標準化しました。草案までを作り、登録するかは人間が判断します。
+
+### コーパスの分離
+
+実務資料と CATIA 原本（B32doc）は**別の索引**に持ちます。Stage 4 で3方式を実測した結果、同じ索引に混ぜても精度は変わらず、索引時間が 2.4倍・DBサイズが +155MB 増えるだけでした。
+
+```bash
+npm run index:kb                        # 実務資料（data/kb-index.sqlite）
+node tools/build-index.js --reference   # CATIA原本（data/reference-index.sqlite）
+```
+
+`search_kb` の `corpus` で切り替えます（既定は `work`）。
+
+```
+search_kb(query: "スケッチの拘束", corpus: "reference")
+```
+
+| コーパス | 内容 | 件数 | 得意 |
+| --- | --- | ---: | --- |
+| `work` | esa・web・git・手書き | 3,467文書 | 実務の質問全般（ベクトル検索あり） |
+| `reference` | CATIA原本（B32doc の日本語HTML） | 7,563文書 | 本文の内容で引く（Recall@5 0.850） |
+
+**タイトルが分かっている CATIA 文書を探すなら、`docs/knowledge/generated/b32doc/` のカタログ（`procedures-index.jsonl`）の方が精度が高い**です（Recall@5 0.950 対 0.725）。両者は補完関係なので併用してください。
+
+catiadoc（1,313件）と B32doc の英語ドキュメントは、どちらの索引にも含めていません。
+
+## docs/ の扱いと履歴について
+
+**`docs/` は Git 管理外です。** `.gitignore` の `docs/*` により、追跡しているのは `docs/knowledge/README.md` と `docs/knowledge/knowledge-map.md` の 2 件だけです。
+
+したがって次のことが言えます。
+
+- **ダウンロードした文書の履歴は Git に残りません。** 文書の履歴は取得元（esa の記事履歴など）が正本です。
+- ローカルの `docs/` は「再取得可能な作業コピー」として扱ってください。
+- `backfill-metadata.js --apply` は Git で取り消せません。`--backup-dir` が唯一の復旧手段です。
+- `data/sync-state.sqlite` も `.gitignore` 対象で共有されません。消えても `backfill-metadata.js --apply` と `verify-integrity.js` で再構築できる情報しか持たせていません。
+
+### 月別フォルダについて
+
+以前 `docs/` 直下にあった月別フォルダ（2025年12月〜2026年07月）は削除済みです。**再生成されません。**
+
+出力先フォルダ名を決めているのは次の 4 箇所だけで、いずれもバッチ名・URL のホスト名・リポジトリ名から作っており、日付を含めません。
+
+| ファイル | 関数 |
+| --- | --- |
+| `download-batch.js` | `generateFolderName()` |
+| `batch-ui-server.js` | `generateFolderName()` |
+| `chat-server.js` | `generateFolderName()` |
+| `tools/kb-download-mcp.js` | `safeName()` |
+
+この性質は `test/downloaders.test.js` の受入条件6テストで継続的に検証しています（フォルダ名生成関数と出力先を決める行に日付 API が現れないことを確認）。
 
 ## 機能
 
