@@ -1,3 +1,9 @@
+---
+source: manual
+managed_by: human
+document_type: knowledge
+status: active
+---
 # docs/knowledge — CATIA ナレッジベース
 
 CATIA V5 に関する資料を集約したローカルルート。3系統＋生成物＋昇格手順で構成する。

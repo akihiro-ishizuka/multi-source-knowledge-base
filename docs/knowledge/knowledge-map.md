@@ -2,6 +2,10 @@
 title: "CATIA ナレッジベース ルーティングマップ"
 updated_at: "2026-07-01"
 category: "knowledge/router"
+source: manual
+managed_by: human
+document_type: knowledge
+status: active
 ---
 
 # CATIA ナレッジベース ルーティングマップ
